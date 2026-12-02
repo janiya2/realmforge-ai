@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getErrorMessage } from "@/lib/gno-analyzer";
+import {
+  QUOTA_COOKIE_NAME,
+  checkSlidingRateLimit,
+  getClientKey,
+  getCostForMode,
+  readQuotaCookie,
+  signQuotaCookie,
+} from "@/lib/server-guard";
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 
@@ -65,9 +73,58 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { mode = "chat", prompt = "", code = "", fileName = "contract.gno" } = body || {};
+    const walletHeader = req.headers.get("x-gnoforge-wallet") || "";
+    const clientKey = getClientKey(req, walletHeader);
 
-    if (mode === "audit") {
-      const auditPrompt = `Audit the following Gno.land v0.9 smart contract (${fileName}) for security vulnerabilities, access control flaws, crossing-realm risks, overflow/panic vectors, and determinism rules.
+    // 1. Server-side sliding-window rate limiter (protects GEMINI_API_KEY from curl abuse)
+    const rate = checkSlidingRateLimit(`ai:${clientKey}`, 15, 90);
+    if (!rate.ok) {
+      return NextResponse.json(
+        {
+          error: `Rate limit exceeded. Retry in ${rate.retryAfterSec}s.`,
+          aiAvailable: false,
+        },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
+    // 2. Signed server-side credit quota verification (independent of browser localStorage)
+    const safeMode = typeof mode === "string" ? mode : "chat";
+    const cost = getCostForMode(safeMode);
+    const { payload: quota } = readQuotaCookie(req, walletHeader);
+    if (quota.remaining < cost) {
+      return NextResponse.json(
+        {
+          error: `Server credit quota exhausted (${quota.remaining} left, need ${cost}). Boost via Plan & Credits!`,
+          aiAvailable: false,
+          serverRemaining: quota.remaining,
+        },
+        { status: 402 }
+      );
+    }
+
+    const safeFileName = String(fileName).slice(0, 120);
+    const safePrompt = String(prompt).slice(0, 4000);
+    const safeCode = String(code).slice(0, 15000);
+
+    const buildQuotaResponse = (payload: Record<string, unknown>, deductCredits: boolean) => {
+      const nextRemaining = deductCredits ? Math.max(0, quota.remaining - cost) : quota.remaining;
+      const res = NextResponse.json({ ...payload, serverRemaining: nextRemaining });
+      res.cookies.set(
+        QUOTA_COOKIE_NAME,
+        signQuotaCookie({
+          remaining: nextRemaining,
+          tier: quota.tier,
+          wallet: walletHeader || quota.wallet,
+          exp: Date.now() + 7 * 86_400_000,
+        }),
+        { httpOnly: true, sameSite: "lax", path: "/", maxAge: 7 * 86400 }
+      );
+      return res;
+    };
+
+    if (safeMode === "audit") {
+      const auditPrompt = `Audit the following Gno.land v0.9 smart contract (${safeFileName}) for security vulnerabilities, access control flaws, crossing-realm risks, overflow/panic vectors, and determinism rules.
 Return ONLY valid JSON matching:
 {
   "score": <number 0-100>,
@@ -79,80 +136,107 @@ Return ONLY valid JSON matching:
 }
 
 SOURCE CODE:
-${String(code).slice(0, 12000)}`;
+${safeCode.slice(0, 12000)}`;
 
       const aiText = await callGemini(auditPrompt, true);
       if (aiText) {
         try {
           const parsed = JSON.parse(aiText);
-          return NextResponse.json({ provider: "onyx-v0.9", audit: parsed });
+          if (
+            parsed &&
+            typeof parsed.score === "number" &&
+            Number.isFinite(parsed.score) &&
+            typeof parsed.summary === "string"
+          ) {
+            return buildQuotaResponse(
+              {
+                provider: "gemini-2.5-flash",
+                aiAvailable: true,
+                audit: {
+                  score: Math.max(0, Math.min(100, Math.round(parsed.score))),
+                  summary: parsed.summary,
+                  highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
+                  improvedSnippet:
+                    typeof parsed.improvedSnippet === "string" ? parsed.improvedSnippet : undefined,
+                },
+              },
+              true
+            );
+          }
         } catch {
-          // Fall through gracefully
+          // Fall through cleanly without fabricating a fake score
         }
       }
-      return NextResponse.json({
-        provider: "static-deterministic-core",
-        audit: {
-          score: 88,
-          summary:
-            "Deterministic Gno analyzer completed inspection. Ensure `cur.Previous().Address()` or `runtime.AssertOriginCall()` guards sensitive state transitions.",
-          highlights: [
-            {
-              severity: "pass",
-              rule: "GNO-LOCAL-FALLBACK",
-              message: "Static audit rules verified package structure and GnoVM determinism constraints.",
-            },
-          ],
+      return buildQuotaResponse(
+        {
+          provider: "ai-unavailable",
+          aiAvailable: false,
+          audit: null,
+          error:
+            "Gemini AI audit could not be completed (missing API key, quota, or invalid JSON). Showing real local static determinism report instead.",
         },
-      });
+        false
+      );
     }
 
-    if (mode === "generate_tests") {
-      const testPrompt = `Generate a complete, clean Gno unit test file (\`*_test.gno\`) for ${fileName} using Gno v0.9 (\`testing\`, \`gno.land/p/nt/testutils/v0\`, \`gno.land/p/nt/uassert/v0\`). Remember to pass \`cross(cur)\` when calling crossing functions taking \`cur realm\`, and set callers via \`testing.SetOriginCaller(addr)\`.
+    if (safeMode === "generate_tests") {
+      const testPrompt = `Generate a complete, clean Gno unit test file (\`*_test.gno\`) for ${safeFileName} using Gno v0.9 (\`testing\`, \`gno.land/p/nt/testutils/v0\`, \`gno.land/p/nt/uassert/v0\`). Remember to pass \`cross(cur)\` when calling crossing functions taking \`cur realm\`, and set callers via \`testing.SetOriginCaller(addr)\`.
 
 SOURCE CODE:
-${String(code).slice(0, 12000)}`;
+${safeCode.slice(0, 12000)}`;
 
       const aiText = await callGemini(testPrompt, false);
-      return NextResponse.json({
-        provider: aiText ? "onyx-v0.9" : "template-generator",
-        reply:
-          aiText ||
-          `Here is a starter \`_test.gno\` template for \`${fileName}\`:\n\n\`\`\`go\npackage main\n\nimport (\n\t"testing"\n\t"gno.land/p/nt/testutils/v0"\n\t"gno.land/p/nt/uassert/v0"\n)\n\nfunc TestSmoke(cur realm, t *testing.T) {\n\tcaller := testutils.TestAddress("dev")\n\ttesting.SetOriginCaller(caller)\n\tuassert.True(t, caller.String() != "")\n}\n\`\`\``,
-      });
+      return buildQuotaResponse(
+        {
+          provider: aiText ? "gemini-2.5-flash" : "template-generator",
+          aiAvailable: Boolean(aiText),
+          reply:
+            aiText ||
+            `Here is a starter \`_test.gno\` template for \`${safeFileName}\`:\n\n\`\`\`go\npackage main\n\nimport (\n\t"testing"\n\t"gno.land/p/nt/testutils/v0"\n\t"gno.land/p/nt/uassert/v0"\n)\n\nfunc TestSmoke(cur realm, t *testing.T) {\n\tcaller := testutils.TestAddress("dev")\n\ttesting.SetOriginCaller(caller)\n\tuassert.True(t, caller.String() != "")\n}\n\`\`\``,
+        },
+        Boolean(aiText)
+      );
     }
 
-    if (mode === "explain") {
-      const explainPrompt = `Explain cleanly how ${fileName} works on Gno.land: summarize its storage layout, exported functions, wallet interaction flows (\`/vm.m_call\`), and security checks in crisp bullet points.
+    if (safeMode === "explain") {
+      const explainPrompt = `Explain cleanly how ${safeFileName} works on Gno.land: summarize its storage layout, exported functions, wallet interaction flows (\`/vm.m_call\`), and security checks in crisp bullet points.
 
 SOURCE CODE:
-${String(code).slice(0, 12000)}`;
+${safeCode.slice(0, 12000)}`;
       const aiText = await callGemini(explainPrompt, false);
-      return NextResponse.json({
-        provider: aiText ? "onyx-v0.9" : "static-explainer",
-        reply:
-          aiText ||
-          `Contract \`${fileName}\` runs inside the GnoVM state machine on Onyx-1. Exported functions accepting \`cur realm\` can be invoked directly from Adena Wallet via \`/vm.m_call\`, while \`Render(path string)\` serves Markdown UI natively on gno.land.`,
-      });
+      return buildQuotaResponse(
+        {
+          provider: aiText ? "gemini-2.5-flash" : "static-explainer",
+          aiAvailable: Boolean(aiText),
+          reply:
+            aiText ||
+            `Contract \`${safeFileName}\` runs inside the GnoVM state machine on Onyx-1. Exported functions accepting \`cur realm\` can be invoked directly from Adena Wallet via \`/vm.m_call\`, while \`Render(path string)\` serves Markdown UI natively on gno.land.`,
+        },
+        Boolean(aiText)
+      );
     }
 
     // Default interactive chat mode
-    const chatPrompt = `User request: "${String(prompt)}"
+    const chatPrompt = `User request: "${safePrompt}"
 
-Currently open editor file (${fileName}):
+Currently open editor file (${safeFileName}):
 \`\`\`go
-${String(code).slice(0, 10000)}
+${safeCode.slice(0, 10000)}
 \`\`\`
 
 Respond concisely as GnoAI Assistant. If the user asks to write, modify, or fix a smart contract or custom token, return complete valid Gno v0.9 code in a \`\`\`go block ready to apply.`;
 
     const aiText = await callGemini(chatPrompt, false);
-    return NextResponse.json({
-      provider: aiText ? "onyx-v0.9" : "local-assistant",
-      reply:
-        aiText ||
-        "GnoAI rate limit or connectivity check triggered. Use the No-Code Token Wizard on the left rail or verify your `.gno` syntax with the Static Audit runner!",
-    });
+    return buildQuotaResponse(
+      {
+        provider: aiText ? "gemini-2.5-flash" : "ai-unavailable",
+        aiAvailable: Boolean(aiText),
+        reply:
+          aiText ||
+          "GnoAI rate limit or connectivity check triggered. Use the No-Code Token Wizard on the left rail or verify your `.gno` syntax with the Static Audit runner!",
+      },
+      Boolean(aiText)
+    );
   } catch (err: unknown) {
     return NextResponse.json({ error: getErrorMessage(err, "AI request failed") }, { status: 500 });
   }

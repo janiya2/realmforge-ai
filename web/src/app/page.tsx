@@ -38,6 +38,7 @@ import {
 } from "@/lib/adena";
 import {
   getErrorMessage,
+  isValidSha256Digest,
   runStaticGnoAudit,
   type AiAuditResult,
   type AuditFinding,
@@ -638,6 +639,19 @@ export default function GnoForgeIdePage() {
           "info",
           `Restored Wallet Vault for ${addr.slice(0, 6)}…${addr.slice(-4)} (${existingVault.activities.length} tx logs, ${existingVault.messages.length} AI msgs).`
         );
+        const paidPlanTx = existingVault.activities.find((a) => a.kind === "plan" && a.txHash);
+        if (existingVault.planTier && existingVault.planTier !== "free" && paidPlanTx?.txHash) {
+          void fetch("/api/credits/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode: "onchain",
+              tierId: existingVault.planTier,
+              txHash: paidPlanTx.txHash,
+              walletAddress: addr,
+            }),
+          }).catch(() => {});
+        }
       } else {
         const snap = draftSnapshotRef.current;
         const targetReg =
@@ -954,20 +968,32 @@ export default function GnoForgeIdePage() {
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(walletAddress ? { "x-gnoforge-wallet": walletAddress } : {}),
+        },
         body: JSON.stringify({
           mode: "audit",
           fileName: activeFile.name,
           code: activeFile.content,
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.audit) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      if (data.aiAvailable === false || !data.audit || typeof data.audit.score !== "number") {
+        setAiAuditResult(null);
+        recordCreditEvent("boost", "Refund (AI Audit Offline)", AI_CREDIT_COSTS.audit, 0, activeFile.name);
+        appendLog(
+          "warn",
+          `${data.error || "Gemini AI Audit unavailable"} (credits refunded) — displaying genuine Static Score: ${report.score}/100.`
+        );
+      } else {
         setAiAuditResult(data.audit);
         appendLog(
           "success",
-          `AI Audit completed (${data.provider}): Score ${data.audit.score}/100 — ${data.audit.summary}`
+          `AI Audit completed (${data.provider}): AI Score ${data.audit.score}/100 · Static Score ${report.score}/100 — ${data.audit.summary}`
         );
       }
     } catch (err: unknown) {
@@ -1039,6 +1065,11 @@ export default function GnoForgeIdePage() {
       });
       setPlanTier(tierId);
       recordCreditEvent("boost", `${meta.name} Pass (Adena ${meta.gnotCost} GNOT)`, meta.credits, meta.credits);
+      void fetch("/api/credits/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "onchain", tierId, txHash, walletAddress: addr }),
+      }).catch(() => {});
       await finalizeWalletTx(addr, {
         kind: "plan",
         title: `Upgraded to ${meta.name} Pass (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
@@ -1067,6 +1098,11 @@ export default function GnoForgeIdePage() {
     const meta = PLAN_TIERS[tierId];
     setPlanTier(tierId);
     recordCreditEvent("boost", `Hackathon Pass: ${meta.name}`, meta.credits, meta.credits);
+    void fetch("/api/credits/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "hackathon", tierId, walletAddress: walletAddress || "" }),
+    }).catch(() => {});
     if (walletAddress) {
       recordActivity({
         kind: "plan",
@@ -1090,7 +1126,11 @@ export default function GnoForgeIdePage() {
   const handleStampAuditOnChain = async (stampUgnot: number) => {
     const addr = await requireWalletOrConnect();
     if (!addr || !activeFile) return;
-    const report = staticAudit || (await runStaticGnoAudit(activeFile.content));
+    const report = staticAudit || (await runStaticGnoAudit(activeFile.content, activeFile.name));
+    if (!isValidSha256Digest(report.sha256)) {
+      appendLog("error", `Invalid source digest (${report.sha256}). Only genuine sha256 digests can be stamped on-chain.`);
+      return;
+    }
     const score = Number(aiAuditResult?.score ?? report.score);
     const badge = score >= 85 ? "VERIFIED_SECURE" : score >= 65 ? "REVIEW_RECOMMENDED" : "HIGH_RISK";
     const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
@@ -1604,7 +1644,10 @@ export default function GnoForgeIdePage() {
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(walletAddress ? { "x-gnoforge-wallet": walletAddress } : {}),
+        },
         body: JSON.stringify({
           mode,
           prompt,
@@ -1612,17 +1655,25 @@ export default function GnoForgeIdePage() {
           code: activeFile?.content || "",
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       let replyText = data.reply || "";
-      if (mode === "audit" && data.audit) {
-        setAiAuditResult(data.audit);
-        const hLines = (data.audit.highlights || [])
-          .map((h: AuditFinding) => `- [${String(h.severity).toUpperCase()}] ${h.rule}: ${h.message}`)
-          .join("\n");
-        replyText = `Security Audit Score: **${data.audit.score}/100**\n\n${data.audit.summary}\n\n${hLines}${
-          data.audit.improvedSnippet ? `\n\n\`\`\`go\n${data.audit.improvedSnippet}\n\`\`\`` : ""
-        }`;
+      if (mode === "audit") {
+        if (data.aiAvailable === false || !data.audit || typeof data.audit.score !== "number") {
+          setAiAuditResult(null);
+          recordCreditEvent("boost", "Refund (AI Audit Offline)", AI_CREDIT_COSTS[mode], 0, fileName);
+          replyText = `${data.error || "Gemini AI audit unavailable."} Credits refunded — run Static Check for deterministic Gno v0.9 findings.`;
+        } else {
+          setAiAuditResult(data.audit);
+          const hLines = (data.audit.highlights || [])
+            .map((h: AuditFinding) => `- [${String(h.severity).toUpperCase()}] ${h.rule}: ${h.message}`)
+            .join("\n");
+          replyText = `Security Audit Score: **${data.audit.score}/100**\n\n${data.audit.summary}\n\n${hLines}${
+            data.audit.improvedSnippet ? `\n\n\`\`\`go\n${data.audit.improvedSnippet}\n\`\`\`` : ""
+          }`;
+        }
+      } else if (data.aiAvailable === false && data.provider === "ai-unavailable") {
+        recordCreditEvent("boost", "Refund (AI Unavailable)", AI_CREDIT_COSTS[mode], 0, fileName);
       }
       appendMessagesToChat(
         targetChatId,
