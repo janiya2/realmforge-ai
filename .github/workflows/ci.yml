@@ -36,10 +36,12 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Run GnoVM v0.9 unit & boundary tests
-        working-directory: realmforge-ai
+        working-directory: realmforge-ai/realms/realmforge
+        env:
+          GNOROOT: ${{ github.workspace }}/gno-core
         run: |
           gno version
-          gno test -v -root-dir "$GITHUB_WORKSPACE/gno-core" ./realms/realmforge
+          gno test -v -root-dir "$GITHUB_WORKSPACE/gno-core" .
 
   web-security-and-build:
     name: Security Suite, TypeCheck, Lint & Next Build
