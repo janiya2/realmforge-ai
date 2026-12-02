@@ -184,11 +184,13 @@ export interface OnChainWalletToken {
 
 export interface OnChainWalletAudit {
   id: number;
+  revision?: number;
   targetRealm: string;
   auditHash: string;
   score: number;
   badge: string;
   summary: string;
+  engine?: string;
   auditor: string;
   stampUgnot: number;
   timestamp: number;
@@ -393,11 +395,13 @@ interface RawRegistryPayload {
   }>;
   audits?: Array<{
     id?: number;
+    revision?: number;
     targetRealm?: string;
     auditHash?: string;
     score?: number;
     badge?: string;
     summary?: string;
+    engine?: string;
     auditor?: string;
     stampUgnot?: number;
     timestamp?: number;
@@ -445,11 +449,13 @@ export async function syncOnChainPortfolio(
         if (a.auditor?.toLowerCase() !== cleanAddr.toLowerCase()) continue;
         audits.push({
           id: Number(a.id) || 0,
+          revision: a.revision ? Number(a.revision) : undefined,
           targetRealm: a.targetRealm,
           auditHash: a.auditHash || "",
           score: Number(a.score) || 0,
           badge: a.badge || "VERIFIED",
           summary: a.summary || "",
+          engine: a.engine,
           auditor: a.auditor || cleanAddr,
           stampUgnot: Number(a.stampUgnot) || 0,
           timestamp: Number(a.timestamp) || 0,

@@ -342,6 +342,7 @@ export default function WalletHistoryPanel({
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-[10.5px] font-bold text-cyan-300 truncate">
                             {aud.targetRealm.split("/").slice(-1)[0]}
+                            {aud.revision ? ` · rev #${aud.revision}` : ""}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px] shrink-0">
                             {aud.score}/100 · {aud.badge}
@@ -350,6 +351,11 @@ export default function WalletHistoryPanel({
                         <div className="text-[10px] font-mono text-slate-400 truncate">
                           {aud.auditHash}
                         </div>
+                        {aud.engine && (
+                          <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                            Engine: {aud.engine} (self-attested)
+                          </div>
+                        )}
                         <div className="flex items-center justify-between text-[10px] text-slate-500">
                           <span>{formatTs(aud.timestamp)}</span>
                           <a
