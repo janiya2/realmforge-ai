@@ -1,0 +1,76 @@
+name: RealmForge AI CI (GnoVM + Web Security)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  gno-contracts:
+    name: Gno Smart Contracts (gno test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout RealmForge AI
+        uses: actions/checkout@v4
+        with:
+          path: realmforge-ai
+
+      - name: Checkout official gnolang/gno stdlibs & GnoVM
+        uses: actions/checkout@v4
+        with:
+          repository: gnolang/gno
+          fetch-depth: 1
+          path: gno-core
+
+      - name: Set up Go (matched to gnolang/gno go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gno-core/go.mod
+
+      - name: Build and install Gno CLI
+        working-directory: gno-core
+        run: |
+          go install ./gnovm/cmd/gno
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run GnoVM v0.9 unit & boundary tests
+        working-directory: realmforge-ai
+        run: |
+          gno version
+          gno test -v -root-dir "$GITHUB_WORKSPACE/gno-core" ./realms/realmforge
+
+  web-security-and-build:
+    name: Security Suite, TypeCheck, Lint & Next Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: realmforge-ai/web
+    steps:
+      - name: Checkout RealmForge AI
+        uses: actions/checkout@v4
+        with:
+          path: realmforge-ai
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: realmforge-ai/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run cryptographic, Onyx-1 fixture & security tests
+        run: npm run test:security
+
+      - name: TypeScript type-check
+        run: npx tsc --noEmit
+
+      - name: ESLint check
+        run: npx eslint src tests
+
+      - name: Production Next.js build
+        run: npm run build
