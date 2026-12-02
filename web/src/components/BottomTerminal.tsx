@@ -4,6 +4,7 @@ import React from "react";
 import {
   Terminal,
   Eye,
+  ShieldCheck,
   Trash2,
   ExternalLink,
   ChevronDown,
@@ -12,6 +13,11 @@ import {
   Code2,
 } from "lucide-react";
 import MarkdownRenderer from "./MarkdownRenderer";
+import DeploymentIntelPanel from "./DeploymentIntelPanel";
+import type { GnoRealmInspection } from "@/lib/gno-rpc";
+import type { WalletActivityEntry } from "@/lib/wallet-vault";
+
+export type BottomSubTab = "logs" | "render" | "intel";
 
 export interface TerminalEntry {
   id: string;
@@ -31,6 +37,16 @@ interface BottomTerminalProps {
   onToggleCollapse: () => void;
   heightPx?: number;
   isResizing?: boolean;
+  activeSubTab?: BottomSubTab;
+  onSelectSubTab?: (tab: BottomSubTab) => void;
+  activeFileName: string;
+  activeFileContent: string;
+  registryRealm: string;
+  inspectPath: string;
+  inspection: GnoRealmInspection | null;
+  activities: WalletActivityEntry[];
+  onInspectRealm: (path: string) => Promise<void>;
+  onJumpToAuditTab: () => void;
 }
 
 const LEVEL_STYLES: Record<TerminalEntry["level"], { badge: string; label: string; text: string }> = {
@@ -71,8 +87,20 @@ export default function BottomTerminal({
   onToggleCollapse,
   heightPx,
   isResizing,
+  activeSubTab,
+  onSelectSubTab,
+  activeFileName,
+  activeFileContent,
+  registryRealm,
+  inspectPath,
+  inspection,
+  activities,
+  onInspectRealm,
+  onJumpToAuditTab,
 }: BottomTerminalProps) {
-  const [subTab, setSubTab] = React.useState<"logs" | "render">("logs");
+  const [internalSubTab, setInternalSubTab] = React.useState<BottomSubTab>("logs");
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = onSelectSubTab ?? setInternalSubTab;
   const [rawMode, setRawMode] = React.useState(false);
   const bodyRef = React.useRef<HTMLDivElement>(null);
 
@@ -88,6 +116,7 @@ export default function BottomTerminal({
 
   return (
     <div
+      data-tour-id="bottom-terminal"
       style={collapsed ? undefined : { height: `${heightPx || 208}px` }}
       className={`bg-[#0D1117] border-t border-slate-800/90 flex flex-col shrink-0 ${
         collapsed ? "h-9" : "min-h-[100px] max-h-[62vh]"
@@ -95,18 +124,18 @@ export default function BottomTerminal({
     >
       {/* Header bar */}
       <div className="h-9 px-3 bg-[#111622] border-b border-slate-800/80 flex items-center justify-between select-none">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
           <button
             onClick={() => {
               setSubTab("logs");
               if (collapsed) onToggleCollapse();
             }}
-            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
               subTab === "logs" ? "bg-slate-800 text-cyan-300" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            Terminal & Tx Logs
+            Terminal &amp; Tx Logs
             <span className="px-1.5 py-0.2 rounded-full bg-slate-700/80 text-[10px] text-slate-300">
               {logs.length}
             </span>
@@ -116,12 +145,26 @@ export default function BottomTerminal({
               setSubTab("render");
               if (collapsed) onToggleCollapse();
             }}
-            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
               subTab === "render" ? "bg-slate-800 text-emerald-300" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
             Live Chain State (vm/qrender)
+          </button>
+          <button
+            onClick={() => {
+              setSubTab("intel");
+              if (collapsed) onToggleCollapse();
+            }}
+            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+              subTab === "intel"
+                ? "bg-indigo-500/20 text-indigo-200 border border-indigo-500/35"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-cyan-300" />
+            Deployment Intel &amp; Audit Timeline
           </button>
         </div>
 
@@ -201,6 +244,17 @@ export default function BottomTerminal({
                 })}
               </div>
             )
+          ) : subTab === "intel" ? (
+            <DeploymentIntelPanel
+              activeFileName={activeFileName}
+              activeFileContent={activeFileContent}
+              registryRealm={registryRealm}
+              inspectPath={inspectPath}
+              inspection={inspection}
+              activities={activities}
+              onInspectRealm={onInspectRealm}
+              onJumpToAuditTab={onJumpToAuditTab}
+            />
           ) : (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between flex-wrap gap-2">

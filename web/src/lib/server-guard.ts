@@ -714,6 +714,7 @@ export function signAuditReportProvenance(params: {
 
 export function getCostForMode(mode: string): number {
   if (mode === "audit") return AI_CREDIT_COSTS.audit;
+  if (mode === "optimize") return AI_CREDIT_COSTS.optimize;
   if (mode === "generate_tests") return AI_CREDIT_COSTS.generate_tests;
   if (mode === "explain") return AI_CREDIT_COSTS.explain;
   return AI_CREDIT_COSTS.chat;
@@ -999,6 +1000,106 @@ export function buildAdenaArbitrarySignBytes(params: {
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026");
   return new Uint8Array(Buffer.from(escaped, "utf8"));
+}
+
+export interface DecodedTxMessageSummary {
+  typeUrl: string;
+  summary: string;
+  pkgPath?: string;
+  func?: string;
+  args?: string[];
+  from?: string;
+  to?: string;
+  amountUgnot?: number;
+}
+
+/**
+ * Decodes TM2 protobuf transaction bytes into human-readable message summaries, memo, fee,
+ * and derived Bech32 signer addresses for Deployment Intelligence `/tx` inspection.
+ */
+export function decodeTxMessagesSummary(txBytes: Uint8Array): {
+  messages: DecodedTxMessageSummary[];
+  memo: string;
+  gasWanted: string;
+  gasFee: string;
+  signers: string[];
+} {
+  const topFields = decodeProtobufFields(txBytes);
+  const { signatures, memo, gasWanted, gasFee } = extractTxSignaturesAndMemo(txBytes);
+  const messages: DecodedTxMessageSummary[] = [];
+
+  const parseAnyList = (anyChunks: Uint8Array[]) => {
+    for (const anyBytes of anyChunks) {
+      const anyFields = decodeProtobufFields(anyBytes);
+      const typeUrl = Buffer.from(anyFields.get(1)?.[0] || []).toString("utf8");
+      const valBytes = anyFields.get(2)?.[0];
+      if (!typeUrl) continue;
+      const val = valBytes ? decodeProtobufFields(valBytes) : new Map<number, Uint8Array[]>();
+
+      if (typeUrl === "/vm.m_addpkg") {
+        const creator = Buffer.from(val.get(1)?.[0] || []).toString("utf8").trim();
+        const pkgChunk = val.get(2)?.[0];
+        const pkgFields = pkgChunk ? decodeProtobufFields(pkgChunk) : new Map<number, Uint8Array[]>();
+        const pkgName = Buffer.from(pkgFields.get(1)?.[0] || []).toString("utf8").trim();
+        const pkgPath = Buffer.from(pkgFields.get(2)?.[0] || []).toString("utf8").trim();
+        messages.push({
+          typeUrl,
+          pkgPath,
+          from: creator,
+          summary: `AddPkg ${pkgPath || pkgName || "package"} by ${creator || "creator"}`,
+        });
+      } else if (typeUrl === "/vm.m_call") {
+        const caller = Buffer.from(val.get(1)?.[0] || []).toString("utf8").trim();
+        const send = Buffer.from(val.get(2)?.[0] || []).toString("utf8").trim();
+        const pkgPath = Buffer.from(val.get(3)?.[0] || []).toString("utf8").trim();
+        const func = Buffer.from(val.get(4)?.[0] || []).toString("utf8").trim();
+        const args = (val.get(5) || []).map((a) => Buffer.from(a).toString("utf8"));
+        messages.push({
+          typeUrl,
+          pkgPath,
+          func,
+          args,
+          from: caller,
+          summary: `Call ${pkgPath}.${func}(${args.slice(0, 3).join(", ")}${args.length > 3 ? ", …" : ""})${
+            send ? ` [${send}]` : ""
+          }`,
+        });
+      } else if (typeUrl === "/bank.MsgSend") {
+        const from = Buffer.from(val.get(1)?.[0] || []).toString("utf8").trim();
+        const to = Buffer.from(val.get(2)?.[0] || []).toString("utf8").trim();
+        const amountUgnot = parseUgnotCoinsField(val.get(3) || []);
+        messages.push({
+          typeUrl,
+          from,
+          to,
+          amountUgnot,
+          summary: `Send ${amountUgnot.toLocaleString()} ugnot: ${from} → ${to}`,
+        });
+      } else {
+        messages.push({
+          typeUrl,
+          summary: `${typeUrl} transaction message`,
+        });
+      }
+    }
+  };
+
+  parseAnyList(topFields.get(1) || []);
+  if (messages.length === 0) {
+    const firstChunk = topFields.get(1)?.[0];
+    if (firstChunk) {
+      const firstFields = decodeProtobufFields(firstChunk);
+      const check = Buffer.from(firstFields.get(1)?.[0] || []).toString("utf8");
+      if (!check.startsWith("/")) {
+        parseAnyList(firstFields.get(1) || []);
+      }
+    }
+  }
+
+  const signers = Array.from(
+    new Set(signatures.map((s) => s.derivedAddress).filter((a): a is string => Boolean(a)))
+  );
+  return { messages, memo, gasWanted, gasFee, signers };
 }
 
 /** Extracts TM2 signatures (field 3), memo (field 4), and fee metadata (field 2). */

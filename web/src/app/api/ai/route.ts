@@ -245,6 +245,71 @@ ${analyzedCode}`;
       );
     }
 
+    if (safeMode === "optimize") {
+      const optPrompt = `Optimize the following Gno.land v0.9 smart contract (${safeFileName}${
+        truncated ? `, PARTIAL SCAN: first ${analyzedChars} of ${totalChars} characters` : ""
+      }) specifically for GnoVM gas efficiency, memory allocation reduction (\`strings.Builder\`, single \`avl.Tree.Get\`), bounded storage pagination, and maintainability WITHOUT weakening any security or bounds checks.
+Return ONLY valid JSON matching:
+{
+  "efficiencyScore": <number 0-100>,
+  "summary": "<concise 2-sentence gas/storage optimization summary>",
+  "recommendations": [
+    {"category": "Storage"|"Memory"|"Gas"|"Maintainability", "impact": "High"|"Medium"|"Low", "title": "<short optimization title>", "explanation": "<specific Gno v0.9 improvement>"}
+  ],
+  "optimizedCode": "<optional full Gno v0.9 file text with optimizations applied>"
+}
+
+SOURCE CODE:
+${analyzedCode}`;
+
+      const aiText = await callGemini(optPrompt, true);
+      if (aiText) {
+        try {
+          const parsed = JSON.parse(aiText);
+          if (
+            parsed &&
+            typeof parsed.efficiencyScore === "number" &&
+            Number.isFinite(parsed.efficiencyScore) &&
+            typeof parsed.summary === "string"
+          ) {
+            const boundedScore = Math.max(0, Math.min(100, Math.round(parsed.efficiencyScore)));
+            const recommendations = Array.isArray(parsed.recommendations) ? parsed.recommendations : [];
+            return await finalizeResponse(
+              {
+                provider: "gemini-2.5-flash",
+                aiAvailable: true,
+                optimization: {
+                  efficiencyScore: boundedScore,
+                  summary: parsed.summary,
+                  recommendations,
+                  optimizedCode:
+                    typeof parsed.optimizedCode === "string" && parsed.optimizedCode.includes("package ")
+                      ? parsed.optimizedCode
+                      : undefined,
+                  truncated,
+                  analyzedChars,
+                  totalChars,
+                },
+              },
+              true
+            );
+          }
+        } catch {
+          // Honest fallback without fabricated score
+        }
+      }
+      return await finalizeResponse(
+        {
+          provider: "ai-unavailable",
+          aiAvailable: false,
+          optimization: null,
+          error:
+            "Gemini AI optimizer could not be completed. Showing deterministic GnoVM gas & storage analysis instead.",
+        },
+        false
+      );
+    }
+
     if (safeMode === "generate_tests") {
       const testPrompt = `Generate a complete, clean Gno unit test file (\`*_test.gno\`) for ${safeFileName} using Gno v0.9 (\`testing\`, \`gno.land/p/nt/testutils/v0\`, \`gno.land/p/nt/uassert/v0\`). Remember to pass \`cross(cur)\` when calling crossing functions taking \`cur realm\`, and set callers via \`testing.SetOriginCaller(addr)\`.
 

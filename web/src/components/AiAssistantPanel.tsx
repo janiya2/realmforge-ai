@@ -177,6 +177,7 @@ export default function AiAssistantPanel({
 
   return (
     <aside
+      data-tour-id="right-ai-panel"
       style={{ width: `${expanded ? Math.max(widthPx || 370, 520) : widthPx || 370}px` }}
       className={`max-w-[48vw] min-w-[260px] bg-[#111622] border-l border-slate-800/90 flex flex-col shrink-0 overflow-hidden ${
         isResizing ? "" : "transition-[width] duration-150"

@@ -2,7 +2,7 @@
 
 import React from "react";
 import Image from "next/image";
-import { X, Check, ShieldCheck, ExternalLink, Loader2 } from "lucide-react";
+import { X, Check, ShieldCheck, ExternalLink, Loader2, Compass } from "lucide-react";
 import { isAdenaInstalled } from "@/lib/adena";
 
 interface Web3LoginModalProps {
@@ -10,6 +10,7 @@ interface Web3LoginModalProps {
   loading: boolean;
   onClose: () => void;
   onConnectAdena: () => Promise<void>;
+  onStartTour?: () => void;
 }
 
 const PERKS = [
@@ -23,6 +24,7 @@ export default function Web3LoginModal({
   loading,
   onClose,
   onConnectAdena,
+  onStartTour,
 }: Web3LoginModalProps) {
   if (!open) return null;
 
@@ -135,6 +137,20 @@ export default function Web3LoginModal({
                   className="w-full py-2.5 px-4 rounded-xl bg-[#1B2336] hover:bg-slate-800 text-slate-300 border border-slate-700/80 text-xs font-semibold transition cursor-pointer"
                 >
                   Continue Free in Guest Mode (10K Credits)
+                </button>
+              )}
+
+              {onStartTour && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onStartTour();
+                  }}
+                  className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-violet-600/25 to-indigo-600/25 hover:brightness-125 text-violet-200 border border-violet-400/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5 text-cyan-300" />
+                  Take 60s Judge Interactive Tour
                 </button>
               )}
             </div>

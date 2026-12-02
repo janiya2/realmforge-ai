@@ -9,6 +9,7 @@ import {
   Settings2,
   Sparkles,
   ShieldCheck,
+  Gauge,
   FlaskConical,
   BookOpen,
   Coins,
@@ -27,7 +28,7 @@ interface CodeEditorPaneProps {
   onSelectFile: (id: string) => void;
   onCloseTab: (id: string) => void;
   onUpdateCode: (id: string, nextContent: string) => void;
-  onQuickAction: (action: "ai_edit" | "explain" | "audit" | "tests" | "token" | "deploy") => void;
+  onQuickAction: (action: "ai_edit" | "explain" | "audit" | "optimize" | "tests" | "token" | "deploy") => void;
 }
 
 export default function CodeEditorPane({
@@ -66,7 +67,7 @@ export default function CodeEditorPane({
     : [];
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0D1117]">
+    <div data-tour-id="code-editor" className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0D1117]">
       {/* Multi-file Editor Tab Strip */}
       <div className="h-9 bg-[#111622] border-b border-slate-800/90 flex items-center overflow-x-auto select-none">
         {openTabs.map((tab) => {
@@ -207,6 +208,12 @@ export default function CodeEditorPane({
             className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <ShieldCheck className="w-3 h-3" /> Security Audit
+          </button>
+          <button
+            onClick={() => onQuickAction("optimize")}
+            className="px-2.5 py-1 rounded-md bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Gauge className="w-3 h-3" /> Optimize Gas
           </button>
           <button
             onClick={() => onQuickAction("tests")}

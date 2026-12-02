@@ -5,8 +5,10 @@ import fs from "fs";
 import path from "path";
 import type { NextRequest } from "next/server";
 import {
+  analyzeGnoGasAndStorage,
   deriveSelfAttestedBadge,
   isValidSha256Digest,
+  normalizePackageHeader,
   runStaticGnoAudit,
   sha256SyncHex,
   verifySha256SelfTest,
@@ -16,6 +18,7 @@ import {
   atomicAcquireTxClaimLock,
   buildAdenaArbitrarySignBytes,
   consumeWalletNonceAtomic,
+  decodeTxMessagesSummary,
   extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
   grantVerifiedCreditsInLedger,
@@ -354,4 +357,97 @@ test("Issue #03 provenance: signAuditReportProvenance generates deterministic HM
     model: "gemini-2.5-flash",
   });
   assert.match(sig, /^hmac-sha256:[0-9a-f]{32}$/);
+});
+
+test("Deployment Intel: normalizePackageHeader matches re-namespaced deploys & decodeTxMessagesSummary parses /vm.m_addpkg", () => {
+  const srcA = "package realmforge\n\nimport \"chain\"\n\nfunc Hello() string { return \"hi\" }\n";
+  const srcB = "package realmforge_v803\n\nimport \"chain\"\n\nfunc Hello() string { return \"hi\" }\n";
+  assert.equal(sha256SyncHex(normalizePackageHeader(srcA)), sha256SyncHex(normalizePackageHeader(srcB)));
+  assert.notEqual(sha256SyncHex(normalizePackageHeader(srcA)), sha256SyncHex(normalizePackageHeader(srcA + "// diff")));
+
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const signer = generateCompressedKeyPair();
+  const memPkg = concatBytes([
+    encodeLengthField(1, enc("realmforge_v803")),
+    encodeLengthField(2, enc("gno.land/r/test/realmforge_v803")),
+  ]);
+  const addPkgVal = concatBytes([
+    encodeLengthField(1, enc(signer.address)),
+    encodeLengthField(2, memPkg),
+  ]);
+  const addPkgAny = concatBytes([
+    encodeLengthField(1, enc("/vm.m_addpkg")),
+    encodeLengthField(2, addPkgVal),
+  ]);
+  const feeObj = encodeLengthField(2, enc("1000000ugnot"));
+  const pubAny = concatBytes([
+    encodeLengthField(1, enc("/tm.PubKeySecp256k1")),
+    encodeLengthField(2, encodeLengthField(1, signer.compressed)),
+  ]);
+  const sigEntry = concatBytes([
+    encodeLengthField(1, pubAny),
+    encodeLengthField(2, new Uint8Array(64).fill(0x22)),
+  ]);
+  const txBytes = concatBytes([
+    encodeLengthField(1, addPkgAny),
+    encodeLengthField(2, feeObj),
+    encodeLengthField(3, sigEntry),
+    encodeLengthField(4, enc("Deploy realmforge_v803")),
+  ]);
+
+  const decoded = decodeTxMessagesSummary(txBytes);
+  assert.equal(decoded.messages.length, 1);
+  assert.equal(decoded.messages[0].typeUrl, "/vm.m_addpkg");
+  assert.equal(decoded.messages[0].from, signer.address);
+  assert.equal(decoded.messages[0].pkgPath, "gno.land/r/test/realmforge_v803");
+  assert.equal(decoded.memo, "Deploy realmforge_v803");
+  assert.equal(decoded.gasFee, "1000000ugnot");
+  assert.deepEqual(decoded.signers, [signer.address]);
+});
+
+test("GnoVM Optimizer: detects gas/storage bottlenecks & evaluates clean realmforge.gno", () => {
+  const noisyGno = `package slowrealm
+var balances = map[string]int64{}
+var entries []string
+func BuildReport(items []string) string {
+  out := ""
+  for i := 0; i < len(entries); i++ {
+    out += ufmt.Sprintf("%d:%s,", i, items[i])
+  }
+  a := tree.Get("alpha")
+  b := tree.Get("alpha")
+  _ = balances
+  _, _ = a, b
+  return out
+}`;
+  const noisyReport = analyzeGnoGasAndStorage(noisyGno);
+  assert.ok(noisyReport.efficiencyScore < 85, `Expected penalty on noisy Gno code, got ${noisyReport.efficiencyScore}`);
+  assert.ok(noisyReport.findings.some((f) => f.category === "Memory"), "Expected string += loop finding");
+  assert.ok(noisyReport.findings.some((f) => f.category === "Storage"), "Expected avl.Tree/pagination finding");
+
+  const optimalGno = `package fastrealm
+import (
+  "strings"
+  "gno.land/p/nt/avl/v0"
+)
+var ledger = avl.NewTree()
+func SumAndFormat(items []string) string {
+  var sb strings.Builder
+  total := int64(0)
+  for _, item := range items {
+    total += 1
+    sb.WriteString(item)
+  }
+  return sb.String()
+}`;
+  const optimalReport = analyzeGnoGasAndStorage(optimalGno);
+  assert.ok(optimalReport.efficiencyScore >= 90, `Expected Grade A score >= 90, got ${optimalReport.efficiencyScore}`);
+  assert.equal(optimalReport.maintainabilityGrade, "A");
+
+  const realmPath = resolveRepoFile("realms/realmforge/realmforge.gno");
+  const cleanSrc = fs.readFileSync(realmPath, "utf8");
+  const cleanReport = analyzeGnoGasAndStorage(cleanSrc);
+  assert.ok(cleanReport.metrics.avlTrees > 0, "Expected avl.Tree detection in realmforge.gno");
+  assert.ok(cleanReport.metrics.stringBuilders > 0, "Expected strings.Builder detection in realmforge.gno");
+  assert.ok(cleanReport.findings.some((f) => f.id === "OPT-STR-LOOP"), "Expected genuine Render loop concat finding in realmforge.gno");
 });

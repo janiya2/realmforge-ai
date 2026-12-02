@@ -111,6 +111,7 @@ const INCLUDED_FEATURES = [
 const ACTION_BADGES: Record<CreditActionKind, { label: string; style: string }> = {
   chat: { label: "AI CHAT", style: "bg-cyan-500/20 text-cyan-300 border-cyan-500/35" },
   audit: { label: "AI AUDIT", style: "bg-emerald-500/20 text-emerald-300 border-emerald-500/35" },
+  optimize: { label: "OPTIMIZER", style: "bg-teal-500/20 text-teal-300 border-teal-500/35" },
   generate_tests: { label: "TEST GEN", style: "bg-indigo-500/20 text-indigo-300 border-indigo-500/35" },
   explain: { label: "EXPLAIN", style: "bg-sky-500/20 text-sky-300 border-sky-500/35" },
   token_launch: { label: "TOKEN STUDIO", style: "bg-amber-500/20 text-amber-300 border-amber-500/35" },

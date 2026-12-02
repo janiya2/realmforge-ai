@@ -5,11 +5,15 @@ import TopBar, { type RailTab } from "@/components/TopBar";
 import ActivityRail from "@/components/ActivityRail";
 import LeftDrawer from "@/components/LeftDrawer";
 import CodeEditorPane from "@/components/CodeEditorPane";
-import BottomTerminal, { type TerminalEntry } from "@/components/BottomTerminal";
+import BottomTerminal, {
+  type BottomSubTab,
+  type TerminalEntry,
+} from "@/components/BottomTerminal";
 import AiAssistantPanel, { type ChatMessage } from "@/components/AiAssistantPanel";
 import IdePreloader from "@/components/IdePreloader";
 import Web3LoginModal from "@/components/Web3LoginModal";
 import PlanCreditsModal, { type PlanUpgradeReceipt } from "@/components/PlanCreditsModal";
+import GuidedTourOverlay, { type GuidedTourStep } from "@/components/GuidedTourOverlay";
 import {
   INITIAL_WORKSPACE_FILES,
   buildCustomGrc20Template,
@@ -38,13 +42,16 @@ import {
   tryGetSilentAdenaAccount,
 } from "@/lib/adena";
 import {
+  analyzeGnoGasAndStorage,
   deriveSelfAttestedBadge,
   getErrorMessage,
   isValidSha256Digest,
   runStaticGnoAudit,
   type AiAuditResult,
+  type AiOptimizationResult,
   type AuditFinding,
   type StaticAuditReport,
+  type StaticOptimizationReport,
 } from "@/lib/gno-analyzer";
 import {
   AI_CREDIT_COSTS,
@@ -125,6 +132,16 @@ export default function RealmForgeIdePage() {
   const [staticAudit, setStaticAudit] = React.useState<StaticAuditReport | null>(null);
   const [aiAuditResult, setAiAuditResult] = React.useState<AiAuditResult | null>(null);
   const [auditLoading, setAuditLoading] = React.useState(false);
+
+  // Gas, Storage & GnoVM Optimizer state
+  const [staticOpt, setStaticOpt] = React.useState<StaticOptimizationReport | null>(null);
+  const [aiOptResult, setAiOptResult] = React.useState<AiOptimizationResult | null>(null);
+  const [optLoading, setOptLoading] = React.useState(false);
+
+  // Bottom Terminal Sub-Tab & Judge Interactive Tour state
+  const [bottomSubTab, setBottomSubTab] = React.useState<BottomSubTab>("logs");
+  const [tourOpen, setTourOpen] = React.useState(false);
+  const [tourStep, setTourStep] = React.useState(0);
 
   // AI Assistant & Per-Wallet Vault state
   const [chatSessions, setChatSessions] = React.useState<AiChatSession[]>([]);
@@ -389,12 +406,166 @@ export default function RealmForgeIdePage() {
     [leftWidth, rightWidth, bottomHeight, showBottom]
   );
 
+  const TOUR_STEPS: GuidedTourStep[] = [
+    {
+      id: "ide-editor",
+      targetId: "code-editor",
+      badge: "Step 1 · IDE Workspace",
+      title: "Multi-File Gno v0.9 Workspace & Monaco Editor",
+      description:
+        "Write, edit, and organize Gno realms, _test.gno suites, and gnomod.toml inside a live workspace with syntax highlighting and 1-click quick actions.",
+      highlights: [
+        "Preloaded with live realmforge.gno contract & _test.gno templates",
+        "Floating toolbar launches Security Audit, Gas Optimizer, or Deploy in 1 click",
+      ],
+    },
+    {
+      id: "security-audit",
+      targetId: "left-drawer",
+      badge: "Step 2 · Security",
+      title: "Determinism Security Audit & On-Chain SHA-256 Attestation",
+      description:
+        "Runs an offline GnoVM determinism & vulnerability scanner (free, zero AI needed) plus an optional RealmAI deep security pass backed by SHA-256 provenance.",
+      highlights: [
+        "Detects non-deterministic math/rand, time.Now() pitfalls, and overflow guards",
+        "Stamp verifiable SHA-256 audit certificates onto Onyx-1 via PublishAuditAttested()",
+      ],
+    },
+    {
+      id: "gas-optimizer",
+      targetId: "left-drawer",
+      badge: "Step 3 · Performance",
+      title: "AI Contract Optimizer (Gas, Storage & GnoVM Efficiency)",
+      description:
+        "Analyzes state structures and loop patterns for GnoVM efficiency: recommends avl.Tree indexing over maps, strings.Builder in loops, pagination, and 1-click code patches.",
+      highlights: [
+        "Instant free GnoVM efficiency score (0-100) + Maintainability Grade (A-D)",
+        "Optional RealmAI pass rewrites bottlenecks and lets you apply fixes directly to editor",
+      ],
+    },
+    {
+      id: "token-studio",
+      targetId: "left-drawer",
+      badge: "Step 4 · Token Studio",
+      title: "No-Code GRC20 Token Launcher & AI Realm Generator",
+      description:
+        "Launch custom GRC20 tokens with built-in faucets through the live grc20factory realm, or generate standalone GRC20 smart contracts ready for Onyx-1.",
+      highlights: [
+        "Deploys via Adena /vm.m_call directly to the GRC20 Factory on Onyx-1",
+        "Built-in faucet dripper and live registry symbol collision check",
+      ],
+    },
+    {
+      id: "chain-explorer",
+      targetId: "left-drawer",
+      badge: "Step 5 · ABCI Explorer",
+      title: "Live Onyx-1 ABCI Explorer, Render Preview & qeval",
+      description:
+        "Inspect any deployed gno.land realm directly over Tendermint ABCI (vm/qfile, vm/qfuncs, vm/qrender) and run read-only vm/qeval expressions.",
+      highlights: [
+        "Inspect remote .gno files and import them straight into your IDE workspace",
+        "Zero-gas vm/qrender Markdown view renders live inside the bottom terminal",
+      ],
+    },
+    {
+      id: "deploy-intel",
+      targetId: "bottom-terminal",
+      badge: "Step 6 · Verification Intel",
+      title: "On-Chain SHA-256 Verification, Audit Timeline & /tx Events",
+      description:
+        "Compare your local editor SHA-256 byte-for-byte against live Onyx-1 source code, decode real /tx protobuf messages & gas usage, and export JSON/Markdown audit certificates.",
+      highlights: [
+        "Queries GetAuditHistoryPage() & GetAuditCountForTarget() for Rev 1 -> Rev N progression",
+        "Decodes /vm.m_addpkg, /vm.m_call & /bank.MsgSend events directly from /tx RPC",
+      ],
+    },
+    {
+      id: "wallet-vault",
+      targetId: "left-drawer",
+      badge: "Step 7 · Non-Custodial Vault",
+      title: "Per-Wallet Vault, Portfolio Sync & Server-Signed Quotas",
+      description:
+        "Every connected Adena address gets an isolated local vault (custom files, chat history, TX logs) plus SECp256k1 challenge-signed quota protection stored in Upstash Redis.",
+      highlights: [
+        "Zero passwords or Web2 logins — authenticated strictly via Adena signature challenge",
+        "Automatic atomic TX replay lock and instant credit refunds if AI is offline",
+      ],
+    },
+    {
+      id: "ai-copilot",
+      targetId: "right-ai-panel",
+      badge: "Step 8 · RealmAI Copilot",
+      title: "Context-Aware RealmAI Chat & Automated Test Generator",
+      description:
+        "Ask architectural questions, generate _test.gno unit test suites, or apply AI-written Gno smart contract patches into the active editor with one click.",
+      highlights: [
+        "Reads your open file context and uses official Gno v0.9 standard library conventions",
+        "Supports full session history, multiple chats, and 1-click file creation",
+      ],
+    },
+  ];
+
+  const applyTourStepNavigation = (idx: number) => {
+    const bounded = Math.max(0, Math.min(TOUR_STEPS.length - 1, idx));
+    const step = TOUR_STEPS[bounded];
+    setTourStep(bounded);
+    setShowLoginModal(false);
+    setShowPlanModal(false);
+
+    if (step.id === "ide-editor") {
+      setActiveTab("files");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("logs");
+    } else if (step.id === "security-audit") {
+      setActiveTab("audit");
+      setShowLeft(true);
+      if (!staticAudit && activeFile) {
+        void runStaticGnoAudit(activeFile.content, activeFile.name).then(setStaticAudit);
+      }
+    } else if (step.id === "gas-optimizer") {
+      setActiveTab("optimize");
+      setShowLeft(true);
+      if (activeFile) {
+        setStaticOpt(analyzeGnoGasAndStorage(activeFile.content));
+      }
+    } else if (step.id === "token-studio") {
+      setActiveTab("token");
+      setShowLeft(true);
+    } else if (step.id === "chain-explorer") {
+      setActiveTab("explore");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("render");
+    } else if (step.id === "deploy-intel") {
+      setActiveTab("deploy");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("intel");
+      setBottomHeight((h) => Math.max(h, 290));
+    } else if (step.id === "wallet-vault") {
+      setActiveTab("history");
+      setShowLeft(true);
+    } else if (step.id === "ai-copilot") {
+      setShowRight(true);
+    }
+  };
+
+  const handleStartTour = () => {
+    setTourOpen(true);
+    applyTourStepNavigation(0);
+    appendLog("info", "Started 60s Judge Interactive Tour (use Next/Prev or Arrow keys to navigate).");
+  };
+
   const handleSelectTab = (tab: RailTab) => {
     if (showLeft && activeTab === tab) {
       setShowLeft(false);
     } else {
       setActiveTab(tab);
       setShowLeft(true);
+      if (tab === "optimize" && activeFile) {
+        setStaticOpt(analyzeGnoGasAndStorage(activeFile.content));
+      }
     }
   };
 
@@ -1029,15 +1200,13 @@ export default function RealmForgeIdePage() {
     return true;
   };
 
-  const handleRunAiAudit = async () => {
-    if (!activeFile) return;
-    if (!consumeAiCredits("audit", "AI Security Audit", activeFile.name)) return;
-    setAuditLoading(true);
-    setActiveTab("audit");
-    setShowLeft(true);
-    const report = await runStaticGnoAudit(activeFile.content, activeFile.name);
-    setStaticAudit(report);
-    appendLog("info", `Running RealmAI deep security & determinism audit on ${activeFile.name}...`);
+  const invokeAiJsonPass = async (
+    mode: "audit" | "optimize",
+    creditLabel: string,
+    fileName: string,
+    code: string
+  ): Promise<Record<string, unknown> | null> => {
+    if (!consumeAiCredits(mode, creditLabel, fileName)) return null;
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
@@ -1045,35 +1214,92 @@ export default function RealmForgeIdePage() {
           "Content-Type": "application/json",
           ...(walletAddress ? { "x-realmforge-wallet": walletAddress } : {}),
         },
-        body: JSON.stringify({
-          mode: "audit",
-          fileName: activeFile.name,
-          code: activeFile.content,
-        }),
+        body: JSON.stringify({ mode, fileName, code }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+        throw new Error(typeof data.error === "string" ? data.error : `HTTP ${res.status}`);
       }
-      if (data.aiAvailable === false || !data.audit || typeof data.audit.score !== "number") {
+      return data;
+    } catch (err: unknown) {
+      recordCreditEvent("boost", `Refund (${creditLabel} Failed)`, AI_CREDIT_COSTS[mode], 0, fileName);
+      appendLog("error", `${creditLabel} error (credits refunded): ${getErrorMessage(err)}`);
+      return null;
+    }
+  };
+
+  const handleRunAiAudit = async () => {
+    if (!activeFile) return;
+    setAuditLoading(true);
+    setActiveTab("audit");
+    setShowLeft(true);
+    const report = await runStaticGnoAudit(activeFile.content, activeFile.name);
+    setStaticAudit(report);
+    appendLog("info", `Running RealmAI deep security & determinism audit on ${activeFile.name}...`);
+    try {
+      const data = await invokeAiJsonPass("audit", "AI Security Audit", activeFile.name, activeFile.content);
+      if (!data) return;
+      const audit = data.audit as AiAuditResult | undefined;
+      if (data.aiAvailable === false || !audit || typeof audit.score !== "number") {
         setAiAuditResult(null);
         recordCreditEvent("boost", "Refund (AI Audit Offline)", AI_CREDIT_COSTS.audit, 0, activeFile.name);
         appendLog(
           "warn",
-          `${data.error || "Gemini AI Audit unavailable"} (credits refunded) — displaying genuine Static Score: ${report.score}/100.`
+          `${String(data.error || "Gemini AI Audit unavailable")} (credits refunded) — displaying genuine Static Score: ${report.score}/100.`
         );
       } else {
-        setAiAuditResult(data.audit);
+        setAiAuditResult(audit);
         appendLog(
           "success",
-          `AI Audit completed (${data.provider}): AI Score ${data.audit.score}/100 · Static Score ${report.score}/100 — ${data.audit.summary}`
+          `AI Audit completed (${String(data.provider || "gemini")}): AI Score ${audit.score}/100 · Static Score ${report.score}/100 — ${audit.summary}`
         );
       }
-    } catch (err: unknown) {
-      recordCreditEvent("boost", "Refund (AI Audit Failed)", AI_CREDIT_COSTS.audit, 0, activeFile.name);
-      appendLog("error", `AI Audit error (credits refunded): ${getErrorMessage(err)}`);
     } finally {
       setAuditLoading(false);
+    }
+  };
+
+  const handleRunStaticOpt = async () => {
+    if (!activeFile) return;
+    const report = analyzeGnoGasAndStorage(activeFile.content);
+    setStaticOpt(report);
+    setAiOptResult(null);
+    setActiveTab("optimize");
+    setShowLeft(true);
+    appendLog(
+      report.efficiencyScore >= 85 ? "success" : "warn",
+      `GnoVM Optimizer (${activeFile.name}): Efficiency ${report.efficiencyScore}/100 (Grade ${report.maintainabilityGrade}) · ${report.findings.length} finding(s)`
+    );
+  };
+
+  const handleRunAiOptimize = async () => {
+    if (!activeFile) return;
+    setOptLoading(true);
+    setActiveTab("optimize");
+    setShowLeft(true);
+    const report = analyzeGnoGasAndStorage(activeFile.content);
+    setStaticOpt(report);
+    appendLog("info", `Running RealmAI Gas, Storage & GnoVM Optimizer on ${activeFile.name}...`);
+    try {
+      const data = await invokeAiJsonPass("optimize", "AI GnoVM Optimizer", activeFile.name, activeFile.content);
+      if (!data) return;
+      const opt = data.optimization as AiOptimizationResult | undefined;
+      if (data.aiAvailable === false || !opt || typeof opt.efficiencyScore !== "number") {
+        setAiOptResult(null);
+        recordCreditEvent("boost", "Refund (AI Optimizer Offline)", AI_CREDIT_COSTS.optimize, 0, activeFile.name);
+        appendLog(
+          "warn",
+          `${String(data.error || "Gemini AI Optimizer unavailable")} (credits refunded) — displaying Static GnoVM Efficiency: ${report.efficiencyScore}/100.`
+        );
+      } else {
+        setAiOptResult(opt);
+        appendLog(
+          "success",
+          `AI Optimizer completed (${String(data.provider || "gemini")}): Score ${opt.efficiencyScore}/100 — ${opt.summary}`
+        );
+      }
+    } finally {
+      setOptLoading(false);
     }
   };
 
@@ -1848,7 +2074,9 @@ export default function RealmForgeIdePage() {
     }
   };
 
-  const handleQuickAction = (action: "ai_edit" | "explain" | "audit" | "tests" | "token" | "deploy") => {
+  const handleQuickAction = (
+    action: "ai_edit" | "explain" | "audit" | "optimize" | "tests" | "token" | "deploy"
+  ) => {
     if (action === "token") {
       setActiveTab("token");
       setShowLeft(true);
@@ -1861,6 +2089,10 @@ export default function RealmForgeIdePage() {
     }
     if (action === "audit") {
       handleRunAiAudit();
+      return;
+    }
+    if (action === "optimize") {
+      void handleRunStaticOpt();
       return;
     }
     if (action === "explain") {
@@ -1887,6 +2119,7 @@ export default function RealmForgeIdePage() {
         loading={walletLoading}
         onClose={() => setShowLoginModal(false)}
         onConnectAdena={handleConnectWallet}
+        onStartTour={handleStartTour}
       />
       <PlanCreditsModal
         open={showPlanModal}
@@ -1950,6 +2183,8 @@ export default function RealmForgeIdePage() {
         showRight={showRight}
         onToggleRight={() => setShowRight((p) => !p)}
         onTriggerCompile={handleRunStaticAudit}
+        onStartTour={handleStartTour}
+        tourActive={tourOpen}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -2018,6 +2253,17 @@ export default function RealmForgeIdePage() {
               onRunStaticAudit={handleRunStaticAudit}
               onRunAiAudit={handleRunAiAudit}
               onStampAuditOnChain={handleStampAuditOnChain}
+              staticOpt={staticOpt}
+              aiOptResult={aiOptResult}
+              optLoading={optLoading}
+              onRunStaticOpt={handleRunStaticOpt}
+              onRunAiOpt={handleRunAiOptimize}
+              onApplyOptimizedCode={(code) => handleApplyAiCode(code, false)}
+              onOpenIntelTab={() => {
+                setBottomSubTab("intel");
+                setShowBottom(true);
+                setBottomHeight((h) => Math.max(h, 290));
+              }}
               coreRealmDeployed={coreRealmDeployed}
               onDeployCurrentRealm={handleDeployCurrentRealm}
               onDeployCoreRealmForge={handleDeployCoreRealmForge}
@@ -2099,6 +2345,25 @@ export default function RealmForgeIdePage() {
             onToggleCollapse={() => setShowBottom((p) => !p)}
             heightPx={bottomHeight}
             isResizing={resizingPanel === "bottom"}
+            activeSubTab={bottomSubTab}
+            onSelectSubTab={(tab) => {
+              setBottomSubTab(tab);
+              setShowBottom(true);
+              if (tab === "intel") {
+                setBottomHeight((h) => Math.max(h, 290));
+              }
+            }}
+            activeFileName={activeFile?.name || "realmforge.gno"}
+            activeFileContent={activeFile?.content || ""}
+            registryRealm={registryRealm}
+            inspectPath={inspectPath}
+            inspection={inspection}
+            activities={activities}
+            onInspectRealm={handleRunInspect}
+            onJumpToAuditTab={() => {
+              setActiveTab("audit");
+              setShowLeft(true);
+            }}
           />
         </main>
 
@@ -2175,6 +2440,16 @@ export default function RealmForgeIdePage() {
           </button>
         </div>
       </footer>
+
+      <GuidedTourOverlay
+        open={tourOpen}
+        stepIndex={tourStep}
+        steps={TOUR_STEPS}
+        onNext={() => applyTourStepNavigation(tourStep + 1)}
+        onPrev={() => applyTourStepNavigation(tourStep - 1)}
+        onGoToStep={applyTourStepNavigation}
+        onClose={() => setTourOpen(false)}
+      />
     </div>
   );
 }

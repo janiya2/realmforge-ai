@@ -39,6 +39,56 @@ export interface ExtractedGnoFunc {
   exported: boolean;
 }
 
+export interface OptimizationFinding {
+  id: string;
+  severity: "high" | "medium" | "low" | "optimal";
+  category: "Storage" | "Memory" | "Gas" | "Maintainability";
+  line?: number;
+  title: string;
+  detail: string;
+  recommendation: string;
+  estimatedImpact: string;
+}
+
+export interface StaticOptimizationReport {
+  efficiencyScore: number;
+  maintainabilityGrade: "A" | "B" | "C" | "D";
+  summary: string;
+  metrics: {
+    lines: number;
+    exportedFuncs: number;
+    avlTrees: number;
+    slices: number;
+    stringBuilders: number;
+  };
+  findings: OptimizationFinding[];
+}
+
+export interface AiOptimizationRecommendation {
+  category: string;
+  impact: string;
+  title: string;
+  explanation: string;
+}
+
+export interface AiOptimizationResult {
+  efficiencyScore: number;
+  summary: string;
+  recommendations: AiOptimizationRecommendation[];
+  optimizedCode?: string;
+  truncated?: boolean;
+  analyzedChars?: number;
+  totalChars?: number;
+}
+
+/** Strips the package header line so SHA-256 compares contract logic identically across version suffixes. */
+export function normalizePackageHeader(source: string): string {
+  return source
+    .replace(/\r\n/g, "\n")
+    .replace(/^\s*package\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\n?/m, "package _normalized_\n")
+    .trimEnd();
+}
+
 export function getErrorMessage(err: unknown, fallback = "Unexpected error"): string {
   if (err instanceof Error && err.message) return err.message;
   if (typeof err === "string" && err.length > 0) return err;
@@ -332,7 +382,8 @@ function stripCommentsAndStrings(src: string): string {
   return chars.join("");
 }
 
-function hasLoopCoinMutation(codeOnly: string): boolean {
+function findForLoopBlocks(codeOnly: string): Array<{ startLine: number; body: string }> {
+  const blocks: Array<{ startLine: number; body: string }> = [];
   const forRegex = /(?:^|[\s;}])for\b/gm;
   let match: RegExpExecArray | null;
   while ((match = forRegex.exec(codeOnly)) !== null) {
@@ -351,10 +402,192 @@ function hasLoopCoinMutation(codeOnly: string): boolean {
         }
       }
     }
-    const loopBody = end === -1 ? codeOnly.slice(afterFor, afterFor + 300) : codeOnly.slice(afterFor, end + 1);
-    if (/(?:SendCoins|\.Mint\s*\()/.test(loopBody)) return true;
+    const body = end === -1 ? codeOnly.slice(afterFor, afterFor + 300) : codeOnly.slice(afterFor, end + 1);
+    const startLine = codeOnly.slice(0, match.index).split(/\r?\n/).length;
+    blocks.push({ startLine, body });
   }
-  return false;
+  return blocks;
+}
+
+function hasLoopCoinMutation(codeOnly: string): boolean {
+  return findForLoopBlocks(codeOnly).some((b) => /(?:SendCoins|\.Mint\s*\()/.test(b.body));
+}
+
+/** Deterministic GnoVM Gas, Storage, Memory & Maintainability Analyzer (runs offline with zero AI cost). */
+export function analyzeGnoGasAndStorage(source: string): StaticOptimizationReport {
+  const lines = source.split(/\r?\n/);
+  const codeOnly = stripCommentsAndStrings(source);
+  const { functions } = extractGnoFunctions(codeOnly);
+  const exportedFuncs = functions.filter((f) => f.exported);
+  const loopBlocks = findForLoopBlocks(codeOnly);
+
+  const avlTrees = (codeOnly.match(/\bavl\.Tree\b/g) || []).length;
+  const slices = (codeOnly.match(/\[\s*\]\s*[a-zA-Z0-9_.*]+/g) || []).length;
+  const stringBuilders = (codeOnly.match(/\bstrings\.Builder\b/g) || []).length;
+
+  let score = 100;
+  const findings: OptimizationFinding[] = [];
+
+  // 1. String concatenation inside loops instead of strings.Builder (ignores pure integer sums)
+  const concatLoop = loopBlocks.find((b) =>
+    /\b[a-zA-Z_][a-zA-Z0-9_]*\s*\+=\s*(?:"|`|ufmt\.Sprintf|md\.|strconv\.|[a-zA-Z_][a-zA-Z0-9_.]*\s*\+)/.test(
+      b.body
+    )
+  );
+  if (concatLoop) {
+    score -= 14;
+    findings.push({
+      id: "OPT-STR-LOOP",
+      severity: "high",
+      category: "Memory",
+      line: concatLoop.startLine,
+      title: "String / Slice Concatenation Inside Loop",
+      detail: "Repeated `+=` allocations inside a `for` loop allocate O(N²) heap bytes in GnoVM.",
+      recommendation: "Replace `out += ...` inside loops with `var sb strings.Builder` + `sb.WriteString(...)`.",
+      estimatedImpact: "Up to 40-70% lower loop heap & gas cost",
+    });
+  } else if (stringBuilders > 0) {
+    findings.push({
+      id: "OPT-STR-BUILDER-OK",
+      severity: "optimal",
+      category: "Memory",
+      title: "Uses `strings.Builder` for Buffer Construction",
+      detail: `Detected ${stringBuilders} \`strings.Builder\` allocation(s) instead of Quadratic \`+=\` string loops.`,
+      recommendation: "Keep batching dynamic Markdown/JSON renders via `strings.Builder`.",
+      estimatedImpact: "Optimal O(N) heap growth",
+    });
+  }
+
+  // 2. avl.Tree indexed storage vs Go maps & unbounded linear scans
+  if (/\bmap\s*\[[^\]]+\]/.test(codeOnly)) {
+    score -= 18;
+    findings.push({
+      id: "OPT-AVL-MAP",
+      severity: "high",
+      category: "Storage",
+      title: "Native Go `map[...]` Used for Realm State",
+      detail: "Go maps lack deterministic iteration order and scale worse across GnoVM Merkle IAVL checkpoints.",
+      recommendation: "Migrate persistent key-value mappings to `avl.Tree` (`gno.land/p/nt/avl/v0`).",
+      estimatedImpact: "Predictable O(log N) Merkle state lookups",
+    });
+  } else if (avlTrees > 0) {
+    findings.push({
+      id: "OPT-AVL-OK",
+      severity: "optimal",
+      category: "Storage",
+      title: "AVL Merkle Tree State Partitioning",
+      detail: `Uses ${avlTrees} \`avl.Tree\` index structure(s) for deterministic O(log N) reads & writes.`,
+      recommendation: "Combine `avl.Tree` with bounded pagination offsets for history views.",
+      estimatedImpact: "Scales cleanly across 10k+ records",
+    });
+  }
+
+  // 3. Unbounded slice iteration without pagination limit
+  const hasLoopOverSlice = /for\s+[^;{]*\brange\b/.test(codeOnly);
+  const hasPaginationGuard = /\boffset\b|\blimit\b|PageSize|pageSize/i.test(codeOnly);
+  if (hasLoopOverSlice && slices > 1 && !hasPaginationGuard) {
+    score -= 10;
+    findings.push({
+      id: "OPT-PAGINATION",
+      severity: "medium",
+      category: "Gas",
+      title: "Unbounded Slice Iteration Without Pagination",
+      detail: "Iterating full history slices in a single query or Render() risks exceeding block gas limits over time.",
+      recommendation: "Add `offset, limit` bounds (e.g. `MaxPageSize = 50`) to slice traversal functions.",
+      estimatedImpact: "Prevents gas OOG as state grows",
+    });
+  }
+
+  // 4. Repeated .Get(...) lookups inside a single function
+  for (const fn of functions) {
+    const gets = fn.body.match(/\b[a-zA-Z_][a-zA-Z0-9_]*\.Get\s*\([^)]+\)/g) || [];
+    const seenGets = new Set<string>();
+    const dupGet = gets.find((expr) => {
+      const normalized = expr.replace(/\s+/g, "");
+      if (seenGets.has(normalized)) return true;
+      seenGets.add(normalized);
+      return false;
+    });
+    if (dupGet) {
+      score -= 8;
+      findings.push({
+        id: `OPT-DUP-GET-${fn.name}`,
+        severity: "medium",
+        category: "Gas",
+        line: fn.startLine,
+        title: `Duplicate \`avl.Tree.Get\` in \`${fn.name}\``,
+        detail: `Function \`${fn.name}\` evaluates \`${dupGet}\` multiple times on the same key.`,
+        recommendation: "Store the first lookup result in a local variable and reuse it.",
+        estimatedImpact: "Cuts redundant tree traversal gas by ~50%",
+      });
+    }
+
+    const fnLines = fn.body.split(/\r?\n/).length;
+    if (fnLines > 75) {
+      score -= 6;
+      findings.push({
+        id: `OPT-MODULARITY-${fn.name}`,
+        severity: "low",
+        category: "Maintainability",
+        line: fn.startLine,
+        title: `Long Function Body (\`${fn.name}\`: ${fnLines} lines)`,
+        detail: "Monolithic crossing functions are harder to audit, test, and maintain safely across v0.9 helpers.",
+        recommendation: "Extract validation and storage writes into private helper functions.",
+        estimatedImpact: "Higher audit clarity & modularity",
+      });
+    }
+  }
+
+  // 5. Loop ufmt.Sprintf check
+  const sprintfLoop = loopBlocks.find((b) => /\bufmt\.Sprintf\b|\bfmt\.Sprintf\b/.test(b.body));
+  if (sprintfLoop) {
+    score -= 6;
+    findings.push({
+      id: "OPT-SPRINTF-LOOP",
+      severity: "low",
+      category: "Gas",
+      line: sprintfLoop.startLine,
+      title: "Format Allocation Inside Loop",
+      detail: "`ufmt.Sprintf` inside loops allocates temporary formatted strings on every iteration.",
+      recommendation: "Write static separators/fields directly to `strings.Builder` or cap iteration counts (`MaxAuditPageSize`).",
+      estimatedImpact: "10-25% lower allocation overhead in batch renders",
+    });
+  }
+
+  // 6. Floating-point gas/determinism check
+  if (/\bint64\b/.test(codeOnly) && !/\bfloat(?:32|64)\b/.test(codeOnly)) {
+    findings.push({
+      id: "OPT-INT64-OK",
+      severity: "optimal",
+      category: "Gas",
+      title: "Pure Fixed-Point `int64` Math",
+      detail: "Zero floating-point instructions detected — all token/fee calculations use deterministic `int64` units.",
+      recommendation: "Continue using explicit bounds checks before multiplications.",
+      estimatedImpact: "Deterministic cross-validator execution",
+    });
+  }
+
+  score = Math.max(0, Math.min(100, score));
+  const maintainabilityGrade: StaticOptimizationReport["maintainabilityGrade"] =
+    score >= 90 ? "A" : score >= 78 ? "B" : score >= 62 ? "C" : "D";
+  const hotspots = findings.filter((f) => f.severity !== "optimal").length;
+
+  return {
+    efficiencyScore: score,
+    maintainabilityGrade,
+    summary:
+      hotspots === 0
+        ? `Optimal GnoVM efficiency across ${lines.length} lines and ${exportedFuncs.length} entrypoints.`
+        : `Identified ${hotspots} gas/storage optimization opportunity(s) across ${lines.length} lines (${avlTrees} AVL trees, ${stringBuilders} builders).`,
+    metrics: {
+      lines: lines.length,
+      exportedFuncs: exportedFuncs.length,
+      avlTrees,
+      slices,
+      stringBuilders,
+    },
+    findings,
+  };
 }
 
 export async function runStaticGnoAudit(

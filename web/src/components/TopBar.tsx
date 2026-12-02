@@ -16,10 +16,11 @@ import {
   Code2,
   Rocket,
   Zap,
+  Compass,
 } from "lucide-react";
 import { PLAN_TIERS, formatCredits, type PlanTierId } from "@/lib/wallet-vault";
 
-export type RailTab = "files" | "token" | "explore" | "audit" | "deploy" | "history";
+export type RailTab = "files" | "token" | "explore" | "audit" | "optimize" | "deploy" | "history";
 
 function GnotLogoSvg({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -67,6 +68,8 @@ interface TopBarProps {
   showRight: boolean;
   onToggleRight: () => void;
   onTriggerCompile: () => void;
+  onStartTour: () => void;
+  tourActive?: boolean;
 }
 
 export default function TopBar({
@@ -90,6 +93,8 @@ export default function TopBar({
   showRight,
   onToggleRight,
   onTriggerCompile,
+  onStartTour,
+  tourActive,
 }: TopBarProps) {
   const [copied, setCopied] = React.useState(false);
 
@@ -138,7 +143,10 @@ export default function TopBar({
 
       {/* Center Quick Mode Switcher & Layout Toggles (Remix style) */}
       <div className="flex items-center gap-2">
-        <div className="hidden lg:flex items-center bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800">
+        <div
+          data-tour-id="topbar-modes"
+          className="hidden lg:flex items-center bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800"
+        >
           <button
             onClick={() => onSelectTab("files")}
             className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
@@ -175,11 +183,26 @@ export default function TopBar({
         </div>
 
         <button
+          data-tour-id="topbar-check"
           onClick={onTriggerCompile}
           className="px-2.5 py-1 rounded-md bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition cursor-pointer"
           title="Run Static GnoVM Check & SHA-256 Digest"
         >
           ✓ Check .gno
+        </button>
+
+        <button
+          type="button"
+          onClick={onStartTour}
+          title="Launch Interactive 8-Step Walkthrough for Judges & Builders"
+          className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+            tourActive
+              ? "bg-violet-500/30 text-violet-100 border-violet-400 shadow-md shadow-violet-500/25"
+              : "bg-gradient-to-r from-violet-600/25 to-cyan-500/20 hover:brightness-125 text-violet-200 border-violet-400/40"
+          }`}
+        >
+          <Compass className="w-3.5 h-3.5 text-cyan-300" />
+          <span className="hidden sm:inline">Judge Tour</span>
         </button>
 
         {/* Layout Panel Toggles */}
@@ -215,7 +238,7 @@ export default function TopBar({
       </div>
 
       {/* Right Side: Faucet + Adena Wallet + AI Assistant reopen */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div data-tour-id="topbar-wallet" className="flex items-center gap-1.5 shrink-0">
         <a
           href="https://onyx.testnets.gno.land/faucet"
           target="_blank"

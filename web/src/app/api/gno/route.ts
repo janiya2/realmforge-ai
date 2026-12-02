@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { decodeTxMessagesSummary } from "@/lib/server-guard";
 
 const RPC_URL = (
   process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land"
@@ -142,6 +143,83 @@ export async function GET(req: NextRequest) {
         primarySource,
         funcs,
         rendered: renderRes.data || "",
+      });
+    }
+
+    if (action === "tx") {
+      const rawHash = (searchParams.get("hash") || "").trim();
+      const noPrefix = rawHash.replace(/^0x/i, "");
+      let hashHex = "";
+      if (/^[0-9a-f]{64}$/i.test(noPrefix)) {
+        hashHex = noPrefix.toUpperCase();
+      } else {
+        try {
+          const decodedHash = Buffer.from(rawHash, "base64");
+          if (decodedHash.length === 32) {
+            hashHex = decodedHash.toString("hex").toUpperCase();
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!hashHex) {
+        return NextResponse.json({ error: "Valid 64-hex Onyx-1 TxHash is required." }, { status: 400 });
+      }
+
+      const rpcRes = await fetch(`${RPC_URL}/tx?hash=${encodeURIComponent(`0x${hashHex}`)}`, {
+        cache: "no-store",
+      });
+      if (!rpcRes.ok) {
+        return NextResponse.json({ error: `Onyx-1 /tx lookup failed (HTTP ${rpcRes.status})` }, { status: 404 });
+      }
+      const txJson = await rpcRes.json();
+      const txResult = txJson?.result;
+      if (!txResult || !txResult.tx_result) {
+        return NextResponse.json({ error: "Transaction not found on Onyx-1." }, { status: 404 });
+      }
+
+      const rb = txResult.tx_result.ResponseBase || {};
+      const errObj = rb.Error;
+      const errMsg = errObj
+        ? typeof errObj === "string"
+          ? errObj
+          : rb.Log || errObj["@type"] || JSON.stringify(errObj)
+        : null;
+      const logStr = String(rb.Log || "");
+      const gasWanted = Number(txResult.tx_result.GasWanted || 0);
+      const gasUsed = Number(txResult.tx_result.GasUsed || 0);
+      const gasEfficiencyPct =
+        gasWanted > 0 ? Math.round((gasUsed / gasWanted) * 1000) / 10 : 0;
+      const rawEvents = Array.isArray(rb.Events) ? rb.Events : [];
+
+      let decodedTx: ReturnType<typeof decodeTxMessagesSummary> = {
+        messages: [],
+        memo: "",
+        gasWanted: String(gasWanted),
+        gasFee: "",
+        signers: [],
+      };
+      if (typeof txResult.tx === "string" && txResult.tx.length > 0) {
+        const txBytes = new Uint8Array(Buffer.from(txResult.tx, "base64"));
+        decodedTx = decodeTxMessagesSummary(txBytes);
+      }
+
+      return NextResponse.json({
+        txHash: hashHex,
+        height: String(txResult.height || "0"),
+        index: Number(txResult.index ?? 0),
+        success: !errMsg && !/success:false/i.test(logStr),
+        error: errMsg,
+        log: logStr,
+        data: decodeBase64(rb.Data),
+        gasWanted,
+        gasUsed,
+        gasEfficiencyPct,
+        events: rawEvents,
+        messages: decodedTx.messages,
+        memo: decodedTx.memo,
+        gasFee: decodedTx.gasFee,
+        signers: decodedTx.signers,
       });
     }
 

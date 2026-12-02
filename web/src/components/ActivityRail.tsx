@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Files, Coins, SearchCode, ShieldCheck, Rocket, History, Sparkles } from "lucide-react";
+import { Files, Coins, SearchCode, ShieldCheck, Gauge, Rocket, History, Sparkles } from "lucide-react";
 import type { RailTab } from "./TopBar";
 
 interface ActivityRailProps {
@@ -17,6 +17,7 @@ const ITEMS: { id: RailTab; label: string; icon: React.ComponentType<{ className
   { id: "token", label: "Tokens", icon: Coins, accent: "text-amber-400" },
   { id: "explore", label: "Explore", icon: SearchCode, accent: "text-sky-400" },
   { id: "audit", label: "Audit", icon: ShieldCheck, accent: "text-emerald-400" },
+  { id: "optimize", label: "Optimize", icon: Gauge, accent: "text-teal-400" },
   { id: "deploy", label: "Deploy", icon: Rocket, accent: "text-indigo-400" },
   { id: "history", label: "Vault", icon: History, accent: "text-violet-400" },
 ];
@@ -37,6 +38,7 @@ export default function ActivityRail({
           return (
             <button
               key={item.id}
+              data-tour-id={`rail-${item.id}`}
               onClick={() => onSelectTab(item.id)}
               title={item.label}
               className={`relative w-11 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
@@ -57,6 +59,7 @@ export default function ActivityRail({
 
       <div className="flex flex-col items-center gap-2">
         <button
+          data-tour-id="rail-ai"
           onClick={onToggleAi}
           title="Toggle RealmAI Copilot"
           className={`w-11 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${

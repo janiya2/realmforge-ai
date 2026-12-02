@@ -30,6 +30,7 @@ export const DEFAULT_FREE_CREDITS = 10_000;
 export type CreditSpendKind =
   | "chat"
   | "audit"
+  | "optimize"
   | "generate_tests"
   | "explain"
   | "token_launch"
@@ -38,6 +39,7 @@ export type CreditSpendKind =
 export const AI_CREDIT_COSTS: Record<CreditSpendKind, number> = {
   chat: 250,
   audit: 350,
+  optimize: 300,
   generate_tests: 200,
   explain: 150,
   token_launch: 300,

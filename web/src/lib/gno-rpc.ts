@@ -81,6 +81,137 @@ export async function fetchGnoRender(renderPath: string): Promise<string> {
   return data.rendered || "";
 }
 
+export interface GnoDecodedMessageSummary {
+  typeUrl: string;
+  summary: string;
+  pkgPath?: string;
+  func?: string;
+  args?: string[];
+  from?: string;
+  to?: string;
+  amountUgnot?: number;
+}
+
+export interface GnoTxBreakdown {
+  txHash: string;
+  height: string;
+  index: number;
+  success: boolean;
+  error: string | null;
+  log: string;
+  data: string;
+  gasWanted: number;
+  gasUsed: number;
+  gasEfficiencyPct: number;
+  events: Array<Record<string, unknown>>;
+  messages: GnoDecodedMessageSummary[];
+  memo: string;
+  gasFee: string;
+  signers: string[];
+}
+
+export interface OnChainAuditRecord {
+  id: number;
+  revision: number;
+  targetRealm: string;
+  auditHash: string;
+  reportHash: string;
+  reportSig?: string;
+  attestation: string;
+  score: number;
+  badge: string;
+  summary: string;
+  engine: string;
+  auditor: string;
+  stampUgnot: number;
+  timestamp: number;
+}
+
+export interface OnChainAuditHistoryResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  items: OnChainAuditRecord[];
+  registryRealm: string;
+  targetRealm: string;
+}
+
+export function parseGnoEvalString(rawResult: string): string {
+  const trimmed = rawResult.trim();
+  const strMatch = trimmed.match(/^\(("[\s\S]*")\s+string\)$/);
+  if (strMatch?.[1]) {
+    try {
+      return String(JSON.parse(strMatch[1]));
+    } catch {
+      return strMatch[1];
+    }
+  }
+  return trimmed;
+}
+
+export function parseGnoEvalInt(rawResult: string): number {
+  const m = rawResult.trim().match(/^\((-?\d+)\s+int(?:64)?\)$/);
+  return m ? Number(m[1]) : 0;
+}
+
+export async function fetchGnoTxBreakdown(txHash: string): Promise<GnoTxBreakdown> {
+  const res = await fetch(`/api/gno?action=tx&hash=${encodeURIComponent(txHash.trim())}`, {
+    cache: "no-store",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to fetch Onyx-1 transaction breakdown");
+  return data;
+}
+
+export async function fetchAuditHistoryPage(
+  registryRealm: string,
+  targetRealm: string,
+  offset = 0,
+  limit = 20
+): Promise<OnChainAuditHistoryResponse> {
+  const cleanTarget = targetRealm.trim();
+  try {
+    const [pageRaw, countRaw] = await Promise.all([
+      evaluateGnoExpression(
+        registryRealm,
+        `GetAuditHistoryPage(${JSON.stringify(cleanTarget)}, ${Math.max(0, offset)}, ${Math.max(1, limit)})`
+      ),
+      evaluateGnoExpression(
+        registryRealm,
+        `GetAuditCountForTarget(${JSON.stringify(cleanTarget)})`
+      ).catch(() => "(0 int)"),
+    ]);
+
+    const jsonStr = parseGnoEvalString(pageRaw);
+    const parsed = JSON.parse(jsonStr) as Partial<OnChainAuditHistoryResponse>;
+    const countNum = parseGnoEvalInt(countRaw);
+    const items = Array.isArray(parsed.items) ? parsed.items : [];
+    return {
+      total: typeof parsed.total === "number" ? parsed.total : Math.max(countNum, items.length),
+      offset: typeof parsed.offset === "number" ? parsed.offset : offset,
+      limit: typeof parsed.limit === "number" ? parsed.limit : limit,
+      items,
+      registryRealm,
+      targetRealm: cleanTarget,
+    };
+  } catch {
+    // Graceful fallback for legacy registry deployments without GetAuditHistoryPage
+    const regRaw = await evaluateGnoExpression(registryRealm, "GetRegistryJSON()");
+    const parsed = JSON.parse(parseGnoEvalString(regRaw)) as { audits?: OnChainAuditRecord[] };
+    const filtered = (Array.isArray(parsed.audits) ? parsed.audits : []).filter(
+      (a) => !cleanTarget || a.targetRealm === cleanTarget
+    );
+    return {
+      total: filtered.length,
+      offset: 0,
+      limit,
+      items: filtered.slice(offset, offset + limit),
+      registryRealm,
+      targetRealm: cleanTarget,
+    };
+  }
+}
+
 export async function evaluateGnoExpression(pkgPath: string, expr: string): Promise<string> {
   const res = await fetch("/api/gno", {
     method: "POST",

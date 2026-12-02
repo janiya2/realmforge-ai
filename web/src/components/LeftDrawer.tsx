@@ -21,6 +21,7 @@ import {
   Lock,
   Unlock,
   RotateCcw,
+  Gauge,
 } from "lucide-react";
 import FileExplorerTree from "./FileExplorerTree";
 import MarkdownRenderer from "./MarkdownRenderer";
@@ -31,8 +32,10 @@ import type { WorkspaceFile } from "@/lib/templates";
 import {
   isValidSha256Digest,
   type AiAuditResult,
+  type AiOptimizationResult,
   type AuditFinding,
   type StaticAuditReport,
+  type StaticOptimizationReport,
 } from "@/lib/gno-analyzer";
 import {
   AI_CREDIT_COSTS,
@@ -120,6 +123,15 @@ interface LeftDrawerProps {
   onRunAiAudit: () => Promise<void>;
   onStampAuditOnChain: (stampUgnot: number) => Promise<void>;
 
+  // Optimizer
+  staticOpt: StaticOptimizationReport | null;
+  aiOptResult: AiOptimizationResult | null;
+  optLoading: boolean;
+  onRunStaticOpt: () => Promise<void>;
+  onRunAiOpt: () => Promise<void>;
+  onApplyOptimizedCode: (code: string) => void;
+  onOpenIntelTab: () => void;
+
   // Deploy & Call
   coreRealmDeployed: boolean;
   onDeployCurrentRealm: (pkgPath: string, pkgName: string) => Promise<void>;
@@ -187,6 +199,13 @@ export default function LeftDrawer({
   onRunStaticAudit,
   onRunAiAudit,
   onStampAuditOnChain,
+  staticOpt,
+  aiOptResult,
+  optLoading,
+  onRunStaticOpt,
+  onRunAiOpt,
+  onApplyOptimizedCode,
+  onOpenIntelTab,
   coreRealmDeployed,
   onDeployCurrentRealm,
   onDeployCoreRealmForge,
@@ -248,6 +267,8 @@ export default function LeftDrawer({
   const walletNamespace = `gno.land/r/${walletAddress || "YOUR_GNO_ADDR"}/`;
   const safePkgSlug =
     deployPkgName.trim().replace(/[^a-z0-9_]/gi, "_").toLowerCase() || defaultSlug;
+  const versionMatch = safePkgSlug.match(/_v(\d+)$/);
+  const nextDeployVer = versionMatch ? Number(versionMatch[1]) + 1 : 2;
   const lockedDeployPath = `${walletNamespace}${safePkgSlug}`;
 
   // Dynamic function args & live qeval state
@@ -300,6 +321,7 @@ export default function LeftDrawer({
 
   return (
     <aside
+      data-tour-id="left-drawer"
       style={{ width: `${widthPx || 320}px` }}
       className={`max-w-[40vw] min-w-[230px] bg-[#111622] border-r border-slate-800/90 flex flex-col shrink-0 overflow-hidden ${
         isResizing ? "" : "transition-[width] duration-150"
@@ -976,7 +998,198 @@ export default function LeftDrawer({
               >
                 Stamp SHA-256 Certificate On-Chain
               </button>
+              <button
+                type="button"
+                onClick={onOpenIntelTab}
+                className="w-full py-1.5 px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-slate-700/80 font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open On-Chain Audit Timeline
+              </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* GAS, STORAGE & GNOVM OPTIMIZER */}
+      {activeTab === "optimize" && (
+        <div className="flex flex-col h-full text-xs">
+          <div className="px-3.5 py-2.5 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Gauge className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">
+                GnoVM Optimizer
+              </span>
+            </div>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold shrink-0">
+              Gas & Storage
+            </span>
+          </div>
+
+          <div className="p-3.5 overflow-y-auto space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onRunStaticOpt}
+                disabled={optLoading}
+                className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+              >
+                Scan Efficiency (Free)
+              </button>
+              <button
+                type="button"
+                onClick={onRunAiOpt}
+                disabled={optLoading}
+                className="py-2 px-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                {optLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                AI Optimize (-{AI_CREDIT_COSTS.optimize} cr)
+              </button>
+            </div>
+
+            {staticOpt && (
+              <div className="p-3 rounded-xl bg-[#0D1117] border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[10.5px] text-slate-400 uppercase font-semibold">
+                      GnoVM Efficiency Score
+                    </div>
+                    <div className="text-xl font-black text-cyan-300 tabular-nums">
+                      {staticOpt.efficiencyScore}
+                      <span className="text-xs font-semibold text-slate-500">/100</span>
+                    </div>
+                  </div>
+                  <div
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-black ${
+                      staticOpt.maintainabilityGrade === "A"
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                        : staticOpt.maintainabilityGrade === "B"
+                        ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    }`}
+                  >
+                    Grade {staticOpt.maintainabilityGrade}
+                  </div>
+                </div>
+
+                <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      staticOpt.efficiencyScore >= 85
+                        ? "bg-emerald-400"
+                        : staticOpt.efficiencyScore >= 65
+                        ? "bg-cyan-400"
+                        : "bg-amber-400"
+                    }`}
+                    style={{ width: `${Math.max(4, Math.min(100, staticOpt.efficiencyScore))}%` }}
+                  />
+                </div>
+
+                <p className="text-[11px] text-slate-300 leading-relaxed">{staticOpt.summary}</p>
+
+                <div className="grid grid-cols-4 gap-1.5 text-center pt-1">
+                  <div className="p-1.5 rounded-lg bg-[#161B26] border border-slate-800/80">
+                    <div className="text-[9.5px] text-slate-500">Lines</div>
+                    <div className="text-[11px] font-bold text-slate-200 tabular-nums">
+                      {staticOpt.metrics.lines}
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#161B26] border border-slate-800/80">
+                    <div className="text-[9.5px] text-slate-500">Funcs</div>
+                    <div className="text-[11px] font-bold text-slate-200 tabular-nums">
+                      {staticOpt.metrics.exportedFuncs}
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#161B26] border border-slate-800/80">
+                    <div className="text-[9.5px] text-slate-500">avl.Tree</div>
+                    <div className="text-[11px] font-bold text-emerald-300 tabular-nums">
+                      {staticOpt.metrics.avlTrees}
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#161B26] border border-slate-800/80">
+                    <div className="text-[9.5px] text-slate-500">Builders</div>
+                    <div className="text-[11px] font-bold text-cyan-300 tabular-nums">
+                      {staticOpt.metrics.stringBuilders}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {staticOpt && staticOpt.findings.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                  Engine Findings ({staticOpt.findings.length})
+                </div>
+                {staticOpt.findings.map((f) => {
+                  const badgeCls =
+                    f.severity === "high"
+                      ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                      : f.severity === "medium"
+                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                      : f.severity === "optimal"
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                      : "bg-cyan-500/15 text-cyan-300 border-cyan-500/30";
+                  return (
+                    <div
+                      key={f.id}
+                      className="p-2.5 rounded-xl bg-[#0D1117] border border-slate-800 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${badgeCls}`}>
+                          {f.severity} · {f.category}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {f.line ? `L${f.line} · ` : ""}
+                          {f.estimatedImpact}
+                        </span>
+                      </div>
+                      <div className="font-semibold text-slate-200">{f.title}</div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">{f.detail}</p>
+                      <div className="text-[10.5px] text-cyan-300/90 bg-cyan-500/5 border border-cyan-500/20 rounded-lg px-2 py-1">
+                        Fix: {f.recommendation}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {aiOptResult && (
+              <div className="p-3 rounded-xl bg-gradient-to-b from-indigo-950/35 to-[#0D1117] border border-indigo-500/30 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-indigo-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    RealmAI Deep Pass ({aiOptResult.efficiencyScore}/100)
+                  </span>
+                  {aiOptResult.optimizedCode && (
+                    <button
+                      type="button"
+                      onClick={() => onApplyOptimizedCode(aiOptResult.optimizedCode!)}
+                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-bold cursor-pointer"
+                    >
+                      Apply to Editor
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">{aiOptResult.summary}</p>
+                {aiOptResult.recommendations.map((rec, i) => (
+                  <div key={`${rec.title}-${i}`} className="p-2 rounded-lg bg-[#0D1117] border border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-200 text-[11px]">{rec.title}</span>
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold shrink-0">
+                        {rec.category} · {rec.impact}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 leading-relaxed">{rec.explanation}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1046,6 +1259,14 @@ export default function LeftDrawer({
                       Deploy v2 (-{AI_CREDIT_COSTS.deploy} cr)
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={onOpenIntelTab}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-[#0D1117] hover:bg-slate-800/80 text-cyan-300 border border-cyan-500/30 font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Deployment Intel, Verify & /tx Breakdown
+                  </button>
                 </>
               ) : (
                 <>
@@ -1129,14 +1350,14 @@ export default function LeftDrawer({
                       disabled={Boolean(busyAction)}
                       onClick={() => {
                         const base = safePkgSlug.replace(/_v\d+$/, "");
-                        const nextName = `${base}_v2`;
+                        const nextName = `${base}_v${nextDeployVer}`;
                         const nextPath = `${walletNamespace}${nextName}`;
                         setDeployPkgName(nextName);
                         onDeployCurrentRealm(nextPath, nextName);
                       }}
                       className="flex-1 py-2 px-2.5 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
                     >
-                      Deploy as _v2 (-{AI_CREDIT_COSTS.deploy} cr)
+                      Deploy as _v{nextDeployVer} (-{AI_CREDIT_COSTS.deploy} cr)
                     </button>
                   </div>
                 </div>
