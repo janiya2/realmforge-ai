@@ -28,7 +28,12 @@ import WalletHistoryPanel from "./WalletHistoryPanel";
 import type { ChatMessage } from "./AiAssistantPanel";
 import type { RailTab } from "./TopBar";
 import type { WorkspaceFile } from "@/lib/templates";
-import type { AiAuditResult, AuditFinding, StaticAuditReport } from "@/lib/gno-analyzer";
+import {
+  isValidSha256Digest,
+  type AiAuditResult,
+  type AuditFinding,
+  type StaticAuditReport,
+} from "@/lib/gno-analyzer";
 import {
   AI_CREDIT_COSTS,
   type AiChatSession,
@@ -689,13 +694,14 @@ export default function LeftDrawer({
               </button>
             </div>
 
+            {/* 1. STATIC DETERMINISM REPORT (Always honest local scan) */}
             {staticAudit && (() => {
-              const displayScore = aiAuditResult?.score ?? staticAudit.score;
+              const staticScore = staticAudit.score;
               const ringColor =
-                displayScore >= 85 ? "#10b981" : displayScore >= 65 ? "#f59e0b" : "#f43f5e";
+                staticScore >= 85 ? "#10b981" : staticScore >= 65 ? "#f59e0b" : "#f43f5e";
               const radius = 22;
               const circumference = 2 * Math.PI * radius;
-              const dashOffset = circumference - (displayScore / 100) * circumference;
+              const dashOffset = circumference - (staticScore / 100) * circumference;
 
               return (
                 <div className="p-3 rounded-xl bg-gradient-to-br from-[#0D1117] to-[#121927] border border-slate-800 space-y-2.5">
@@ -722,24 +728,24 @@ export default function LeftDrawer({
                           strokeDashoffset={dashOffset}
                         />
                       </svg>
-                      <span className="absolute text-xs font-extrabold text-white">{displayScore}</span>
+                      <span className="absolute text-xs font-extrabold text-white">{staticScore}</span>
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                          Audit Health
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                          Static Check
                         </span>
                         <span
                           className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            displayScore >= 85
+                            staticScore >= 85
                               ? "bg-emerald-500/20 text-emerald-300"
-                              : displayScore >= 65
+                              : staticScore >= 65
                               ? "bg-amber-500/20 text-amber-300"
                               : "bg-rose-500/20 text-rose-300"
                           }`}
                         >
-                          {displayScore >= 85 ? "VERIFIED" : displayScore >= 65 ? "REVIEW" : "RISK"}
+                          {staticScore >= 85 ? "PASS" : staticScore >= 65 ? "REVIEW" : "RISK"}
                         </span>
                       </div>
                       <button
@@ -749,7 +755,7 @@ export default function LeftDrawer({
                           setCopiedHash(true);
                           setTimeout(() => setCopiedHash(false), 1400);
                         }}
-                        title="Copy SHA-256 Digest"
+                        title="Copy verified SHA-256 Digest"
                         className="w-full flex items-center justify-between gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10px] font-mono text-slate-400 hover:text-cyan-300 cursor-pointer"
                       >
                         <span className="truncate">{staticAudit.sha256}</span>
@@ -762,33 +768,77 @@ export default function LeftDrawer({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    {aiAuditResult?.summary || staticAudit.summary}
+                    {staticAudit.summary}
                   </p>
+                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                    {staticAudit.findings.map((item: AuditFinding, idx: number) => (
+                      <div key={`st-${idx}`} className="p-2 rounded-lg bg-[#090D14] border border-slate-800/90 space-y-1">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          {item.severity === "critical" ? (
+                            <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          ) : item.severity === "warning" ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          ) : item.severity === "pass" ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          )}
+                          <span className="text-slate-200">{item.rule}</span>
+                          {item.line && <span className="text-[10px] text-slate-500">Line {item.line}</span>}
+                        </div>
+                        <p className="text-[11px] text-slate-400">{item.message}</p>
+                        {item.fixHint && <p className="text-[10.5px] text-cyan-300">Fix: {item.fixHint}</p>}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               );
             })()}
 
-            <div className="space-y-1.5">
-              {(aiAuditResult?.highlights || staticAudit?.findings || []).map((item: AuditFinding, idx: number) => (
-                <div key={idx} className="p-2.5 rounded-lg bg-[#0D1117] border border-slate-800/90 space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    {item.severity === "critical" ? (
-                      <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    ) : item.severity === "warning" ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    ) : item.severity === "pass" ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    )}
-                    <span className="text-slate-200">{item.rule}</span>
-                    {item.line && <span className="text-[10px] text-slate-500">Line {item.line}</span>}
-                  </div>
-                  <p className="text-[11px] text-slate-400">{item.message}</p>
-                  {item.fixHint && <p className="text-[10.5px] text-cyan-300">Fix: {item.fixHint}</p>}
+            {/* 2. GNOAI DEEP SECURITY REVIEW (Shown separately — never hides Static findings) */}
+            {aiAuditResult && (
+              <div className="p-3 rounded-xl bg-gradient-to-br from-[#0F1B26] to-[#13222A] border border-emerald-500/35 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" /> GnoAI Deep Review
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-mono text-[11px] font-extrabold border ${
+                      aiAuditResult.score >= 85
+                        ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/40"
+                        : aiAuditResult.score >= 65
+                        ? "bg-amber-500/20 text-amber-300 border-amber-400/40"
+                        : "bg-rose-500/20 text-rose-300 border-rose-400/40"
+                    }`}
+                  >
+                    AI: {aiAuditResult.score}/100
+                  </span>
                 </div>
-              ))}
-            </div>
+                <p className="text-[11px] text-slate-200 leading-relaxed">{aiAuditResult.summary}</p>
+                {Array.isArray(aiAuditResult.highlights) && aiAuditResult.highlights.length > 0 && (
+                  <div className="space-y-1.5">
+                    {aiAuditResult.highlights.map((item: AuditFinding, idx: number) => (
+                      <div key={`ai-${idx}`} className="p-2 rounded-lg bg-[#090D14] border border-slate-800/90 space-y-1">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          {item.severity === "critical" ? (
+                            <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          ) : item.severity === "warning" ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          ) : item.severity === "pass" ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          )}
+                          <span className="text-slate-200">{item.rule}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">{item.message}</p>
+                        {item.fixHint && <p className="text-[10.5px] text-cyan-300">Fix: {item.fixHint}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Stamp Audit On-Chain */}
             <div className="pt-3 border-t border-slate-800 space-y-2">
@@ -892,9 +942,15 @@ export default function LeftDrawer({
                   className="w-full bg-[#0D1117] border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-white outline-none focus:border-emerald-400"
                 />
               </div>
+              <div className="px-2.5 py-2 rounded-lg bg-slate-900/90 border border-slate-800 text-[10px] text-slate-400 leading-relaxed flex items-start gap-1.5">
+                <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                <span>
+                  Stamps an <strong className="text-slate-200">IDE-assisted, self-attested SHA-256 digest</strong> signed by your wallet. Proves source integrity at audit time — not a formal third-party human audit.
+                </span>
+              </div>
               <button
                 onClick={() => onStampAuditOnChain(Number(stampFeeStr) || 0)}
-                disabled={Boolean(busyAction)}
+                disabled={Boolean(busyAction) || (staticAudit !== null && !isValidSha256Digest(staticAudit.sha256))}
                 className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
               >
                 Stamp SHA-256 Certificate On-Chain
