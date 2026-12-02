@@ -19,6 +19,8 @@ import (
 const (
 	DefaultFaucetCooldownSec int64 = 3600 // 1 hour per wallet per token
 	DefaultMaxFaucetClaims   int64 = 1000 // Total lifetime faucet cap = faucet * 1000 per token
+	MaxInt64                 int64 = 1<<63 - 1
+	MaxSafeFaucetDrip        int64 = MaxInt64 / DefaultMaxFaucetClaims
 	MaxAuditPageSize         int   = 50
 )
 
@@ -85,6 +87,9 @@ func LaunchToken(cur realm, name, symbol string, decimals int, initialMint, fauc
 	if initialMint < 0 || faucet < 0 {
 		panic("realmforge: initialMint and faucet must be non-negative")
 	}
+	if faucet > MaxSafeFaucetDrip {
+		panic("realmforge: faucet drip exceeds safe int64 supply-cap boundary")
+	}
 	if instances.Has(cleanSym) {
 		panic("realmforge: token symbol already exists")
 	}
@@ -124,7 +129,7 @@ func FaucetClaim(cur realm, symbol string) {
 	if inst.faucet <= 0 {
 		panic("realmforge: faucet is disabled for this token")
 	}
-	if inst.faucetCap > 0 && inst.faucetMinted+inst.faucet > inst.faucetCap {
+	if inst.faucetCap > 0 && inst.faucet > inst.faucetCap-inst.faucetMinted {
 		panic("realmforge: lifetime faucet emission cap reached for this token")
 	}
 	caller := cur.Previous().Address()

@@ -41,7 +41,7 @@ const (
 	InitialSupply  = int64(${opts.initialSupply})
 	FaucetAmount   = int64(${opts.faucetDrip})
 	FaucetCooldown = 24 * time.Hour
-	MaxFaucetMint  = int64(${Math.max(opts.faucetDrip * 1000, 0)})
+	MaxFaucetMint  = int64(${Math.min(Math.max(Math.floor(opts.faucetDrip), 0), Math.floor(Number.MAX_SAFE_INTEGER / 1000)) * 1000})
 )
 
 var (
@@ -84,7 +84,7 @@ func Faucet(cur realm) {
 	if FaucetAmount <= 0 {
 		panic("${pkg}: faucet disabled")
 	}
-	if MaxFaucetMint > 0 && faucetMinted+FaucetAmount > MaxFaucetMint {
+	if MaxFaucetMint > 0 && FaucetAmount > MaxFaucetMint-faucetMinted {
 		panic("${pkg}: faucet emission cap reached")
 	}
 	caller := cur.Previous().Address()
@@ -151,6 +151,8 @@ import (
 const (
 	DefaultFaucetCooldownSec int64 = 3600 // 1 hour per wallet per token
 	DefaultMaxFaucetClaims   int64 = 1000 // Lifetime faucet cap = faucet * 1000 per token
+	MaxInt64                 int64 = 1<<63 - 1
+	MaxSafeFaucetDrip        int64 = MaxInt64 / DefaultMaxFaucetClaims
 	MaxAuditPageSize         int   = 50
 )
 
@@ -215,6 +217,9 @@ func LaunchToken(cur realm, name, symbol string, decimals int, initialMint, fauc
 	if initialMint < 0 || faucet < 0 {
 		panic("realmforge: initialMint and faucet must be non-negative")
 	}
+	if faucet > MaxSafeFaucetDrip {
+		panic("realmforge: faucet drip exceeds safe int64 supply-cap boundary")
+	}
 	if instances.Has(cleanSym) {
 		panic("realmforge: token symbol already exists")
 	}
@@ -251,7 +256,7 @@ func FaucetClaim(cur realm, symbol string) {
 	if inst.faucet <= 0 {
 		panic("realmforge: faucet is disabled for this token")
 	}
-	if inst.faucetCap > 0 && inst.faucetMinted+inst.faucet > inst.faucetCap {
+	if inst.faucetCap > 0 && inst.faucet > inst.faucetCap-inst.faucetMinted {
 		panic("realmforge: lifetime faucet emission cap reached for this token")
 	}
 	caller := cur.Previous().Address()
@@ -809,6 +814,10 @@ func TestLaunchTokenFaucetCooldownAndTransfer(cur realm, t *testing.T) {
 	testing.SetOriginCaller(charlie)
 	expectPanic(t, func() {
 		FaucetClaim(cross(cur), "LKRX")
+	})
+
+	expectPanic(t, func() {
+		LaunchToken(cross(cur), "Overflow Coin", "OVF1", 6, 0, MaxSafeFaucetDrip+1)
 	})
 }
 

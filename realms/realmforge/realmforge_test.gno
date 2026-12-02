@@ -57,6 +57,14 @@ func TestLaunchTokenFaucetCooldownCapAndTransfer(cur realm, t *testing.T) {
 	TransferToken(cross(cur), "LKRX", alice, 200)
 	uassert.Equal(t, int64(300), TokenBalanceOf("LKRX", bob))
 	uassert.Equal(t, int64(1000200), TokenBalanceOf("LKRX", alice))
+
+	// Boundary-value tests: faucet values causing int64 cap overflow must panic cleanly
+	expectPanic(t, func() {
+		LaunchToken(cross(cur), "Overflow Coin", "OVF1", 6, 0, MaxSafeFaucetDrip+1)
+	})
+	expectPanic(t, func() {
+		LaunchToken(cross(cur), "Max Int Coin", "OVF2", 6, 0, MaxInt64)
+	})
 }
 
 func TestPublishAuditHistoryBadgeDerivationAndPagination(cur realm, t *testing.T) {
