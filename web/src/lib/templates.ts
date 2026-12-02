@@ -300,15 +300,21 @@ func MintToken(cur realm, symbol string, to address, amount int64) {
 
 // PublishAudit records an append-only audit attestation (badge always derived on-chain).
 func PublishAudit(cur realm, targetRealm, auditHash string, score int, badge, summary string) {
-	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, "realmforge-ide-self-attested", "")
+	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, auditHash, "", score, summary, "realmforge-ide-self-attested", "")
 }
 
 func PublishAuditWithEngine(cur realm, targetRealm, auditHash string, score int, badge, summary, engine string) {
-	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, engine, "")
+	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, auditHash, "", score, summary, engine, "")
 }
 
 func PublishAuditAttested(cur realm, targetRealm, sourceHash, reportHash string, score int, summary, engine, serverSig string) {
 	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, sourceHash, reportHash, score, summary, engine, serverSig)
+}
+
+func publishAuditInternal(cur realm, targetRealm, sourceHash, reportHash string, score int, summary, engine, serverSig string) {
 	cleanTarget := strings.TrimSpace(targetRealm)
 	cleanSourceHash := strings.ToLower(strings.TrimSpace(sourceHash))
 	cleanReportHash := strings.ToLower(strings.TrimSpace(reportHash))
@@ -775,19 +781,29 @@ import (
 
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
+	"gno.land/p/nt/ufmt/v0"
 )
 
-func expectPanic(t *testing.T, fn func()) {
-	panicked := false
-	func() {
+func expectPanic(t *testing.T, substr string, fn func()) {
+	t.Helper()
+	var panicVal any
+	abortVal := revive(func() {
 		defer func() {
-			if recover() != nil {
-				panicked = true
+			if r := recover(); r != nil {
+				panicVal = r
 			}
 		}()
 		fn()
-	}()
-	uassert.True(t, panicked)
+	})
+	caught := abortVal
+	if caught == nil {
+		caught = panicVal
+	}
+	uassert.True(t, caught != nil, "expected panic or cross-realm abort")
+	if substr != "" {
+		msg := ufmt.Sprintf("%v", caught)
+		uassert.True(t, strings.Contains(msg, substr), ufmt.Sprintf("expected %q in panic %q", substr, msg))
+	}
 }
 
 func TestLaunchTokenFaucetCooldownAndTransfer(cur realm, t *testing.T) {
@@ -804,7 +820,7 @@ func TestLaunchTokenFaucetCooldownAndTransfer(cur realm, t *testing.T) {
 	FaucetClaim(cross(cur), "LKRX")
 	uassert.Equal(t, int64(500), TokenBalanceOf("LKRX", bob))
 
-	expectPanic(t, func() {
+	expectPanic(t, "faucet cooldown active", func() {
 		FaucetClaim(cross(cur), "LKRX")
 	})
 
@@ -812,11 +828,11 @@ func TestLaunchTokenFaucetCooldownAndTransfer(cur realm, t *testing.T) {
 	SetFaucetCap(cross(cur), "LKRX", 500)
 	charlie := testutils.TestAddress("charlie")
 	testing.SetOriginCaller(charlie)
-	expectPanic(t, func() {
+	expectPanic(t, "lifetime faucet emission cap reached", func() {
 		FaucetClaim(cross(cur), "LKRX")
 	})
 
-	expectPanic(t, func() {
+	expectPanic(t, "safe int64 supply-cap boundary", func() {
 		LaunchToken(cross(cur), "Overflow Coin", "OVF1", 6, 0, MaxSafeFaucetDrip+1)
 	})
 }

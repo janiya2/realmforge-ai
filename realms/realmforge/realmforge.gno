@@ -178,18 +178,24 @@ func TransferToken(cur realm, symbol string, to address, amount int64) {
 // Caller-supplied badge strings are intentionally ignored; the on-chain badge is derived
 // strictly as SELF_ATTESTED_PASS / REVIEW_RECOMMENDED / HIGH_RISK from the score.
 func PublishAudit(cur realm, targetRealm, auditHash string, score int, badge, summary string) {
-	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, "realmforge-ide-self-attested", "")
+	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, auditHash, "", score, summary, "realmforge-ide-self-attested", "")
 }
 
 // PublishAuditWithEngine records a new append-only audit attestation with explicit engine metadata.
 func PublishAuditWithEngine(cur realm, targetRealm, auditHash string, score int, badge, summary, engine string) {
-	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, engine, "")
+	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, auditHash, "", score, summary, engine, "")
 }
 
 // PublishAuditAttested stores separate source SHA-256 and report SHA-256 hashes plus optional
 // server-issued provenance digest, deriving an honest self-attested badge strictly on-chain.
 func PublishAuditAttested(cur realm, targetRealm, sourceHash, reportHash string, score int, summary, engine, serverSig string) {
 	runtime.AssertOriginCall()
+	publishAuditInternal(cur, targetRealm, sourceHash, reportHash, score, summary, engine, serverSig)
+}
+
+func publishAuditInternal(cur realm, targetRealm, sourceHash, reportHash string, score int, summary, engine, serverSig string) {
 	cleanTarget := strings.TrimSpace(targetRealm)
 	cleanSourceHash := strings.ToLower(strings.TrimSpace(sourceHash))
 	cleanReportHash := strings.ToLower(strings.TrimSpace(reportHash))

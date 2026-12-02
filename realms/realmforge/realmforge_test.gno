@@ -6,19 +6,29 @@ import (
 
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
+	"gno.land/p/nt/ufmt/v0"
 )
 
-func expectPanic(t *testing.T, fn func()) {
-	panicked := false
-	func() {
+func expectPanic(t *testing.T, substr string, fn func()) {
+	t.Helper()
+	var panicVal any
+	abortVal := revive(func() {
 		defer func() {
-			if recover() != nil {
-				panicked = true
+			if r := recover(); r != nil {
+				panicVal = r
 			}
 		}()
 		fn()
-	}()
-	uassert.True(t, panicked)
+	})
+	caught := abortVal
+	if caught == nil {
+		caught = panicVal
+	}
+	uassert.True(t, caught != nil, "expected panic or cross-realm abort")
+	if substr != "" {
+		msg := ufmt.Sprintf("%v", caught)
+		uassert.True(t, strings.Contains(msg, substr), ufmt.Sprintf("expected %q in panic %q", substr, msg))
+	}
 }
 
 func TestLaunchTokenFaucetCooldownCapAndTransfer(cur realm, t *testing.T) {
@@ -39,7 +49,7 @@ func TestLaunchTokenFaucetCooldownCapAndTransfer(cur realm, t *testing.T) {
 	uassert.Equal(t, int64(1000500), TokenSupply("LKRX"))
 
 	// Immediate second claim by Bob must panic due to per-wallet cooldown
-	expectPanic(t, func() {
+	expectPanic(t, "faucet cooldown active", func() {
 		FaucetClaim(cross(cur), "LKRX")
 	})
 
@@ -48,7 +58,7 @@ func TestLaunchTokenFaucetCooldownCapAndTransfer(cur realm, t *testing.T) {
 	SetFaucetCap(cross(cur), "LKRX", 500)
 	charlie := testutils.TestAddress("charlie")
 	testing.SetOriginCaller(charlie)
-	expectPanic(t, func() {
+	expectPanic(t, "lifetime faucet emission cap reached", func() {
 		FaucetClaim(cross(cur), "LKRX")
 	})
 
@@ -59,10 +69,10 @@ func TestLaunchTokenFaucetCooldownCapAndTransfer(cur realm, t *testing.T) {
 	uassert.Equal(t, int64(1000200), TokenBalanceOf("LKRX", alice))
 
 	// Boundary-value tests: faucet values causing int64 cap overflow must panic cleanly
-	expectPanic(t, func() {
+	expectPanic(t, "safe int64 supply-cap boundary", func() {
 		LaunchToken(cross(cur), "Overflow Coin", "OVF1", 6, 0, MaxSafeFaucetDrip+1)
 	})
-	expectPanic(t, func() {
+	expectPanic(t, "safe int64 supply-cap boundary", func() {
 		LaunchToken(cross(cur), "Max Int Coin", "OVF2", 6, 0, MaxInt64)
 	})
 }
@@ -75,15 +85,29 @@ func TestPublishAuditHistoryBadgeDerivationAndPagination(cur realm, t *testing.T
 	validSource2 := "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	validReport2 := "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
-	// Invalid hash must panic
-	expectPanic(t, func() {
+	// Non-origin nested calls must be blocked by runtime.AssertOriginCall()
+	expectPanic(t, "invalid non-origin call", func() {
 		PublishAudit(
 			cross(cur),
 			"gno.land/r/demo/defi/grc20factory",
-			"fnv32:deadbeef",
+			validSource1,
 			90,
 			"VERIFIED_SECURE",
+			"Non-origin closure invocation should abort.",
+		)
+	})
+
+	// Invalid non-sha256 hash must be rejected by audit validation
+	expectPanic(t, "valid sha256:<64-hex>", func() {
+		publishAuditInternal(
+			cur,
+			"gno.land/r/demo/defi/grc20factory",
+			"fnv32:deadbeef",
+			"",
+			90,
 			"Invalid non-sha256 hash should be rejected.",
+			"realmforge-ide-self-attested",
+			"",
 		)
 	})
 
