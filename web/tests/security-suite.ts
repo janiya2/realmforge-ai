@@ -14,6 +14,7 @@ import {
 import {
   WALLET_AUTH_COOKIE_NAME,
   atomicAcquireTxClaimLock,
+  buildAdenaArbitrarySignBytes,
   consumeWalletNonceAtomic,
   extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
@@ -241,6 +242,28 @@ test("Issue #06 Crypto Auth & Impersonation Block: nonce challenges & paid walle
   assert.equal(await consumeWalletNonceAtomic(challenge.nonce, owner.address), true);
   // Single-use nonce replay MUST fail
   assert.equal(await consumeWalletNonceAtomic(challenge.nonce, owner.address), false);
+
+  // Verify Adena SignArbitrary (ADR-036 sign/MsgSignData) canonical byte serialization & ECDSA check
+  const pinnedVector = Buffer.from(
+    buildAdenaArbitrarySignBytes({
+      chainId: "gnoland-1",
+      signer: "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5",
+      message: "hello",
+    })
+  ).toString("utf8");
+  assert.equal(
+    pinnedVector,
+    '{"account_number":"0","chain_id":"gnoland-1","fee":{"amount":[],"gas":"0"},"memo":"","msgs":[{"type":"sign/MsgSignData","value":{"data":"aGVsbG8=","signer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}}],"sequence":"0"}'
+  );
+  const arbSignBytes = buildAdenaArbitrarySignBytes({
+    chainId: "onyx-1",
+    signer: owner.address,
+    message: challenge.message,
+  });
+  const arbSig64 = new Uint8Array(
+    crypto.sign("sha256", arbSignBytes, { key: owner.privateKey, dsaEncoding: "ieee-p1363" })
+  );
+  assert.equal(verifySecp256k1CompactSig(arbSignBytes, arbSig64, owner.compressed), true);
 
   // Grant paid credits to owner wallet
   await grantVerifiedCreditsInLedger({

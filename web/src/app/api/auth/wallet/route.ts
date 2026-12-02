@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { AdenaSignArbitraryData } from "@/lib/adena";
 import {
   QUOTA_COOKIE_NAME,
   WALLET_AUTH_COOKIE_NAME,
+  buildAdenaArbitrarySignBytes,
   checkSlidingRateLimit,
   consumeWalletNonceAtomic,
+  extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
   getClientIp,
   issueWalletNonceChallenge,
@@ -19,6 +22,9 @@ const GNO_ADDR_RE = /^g1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}$/i;
 function buildCandidateTm2SignDocs(params: {
   address: string;
   nonce: string;
+  amountStr: string;
+  gasFee: string;
+  gasWanted: string;
   chainId: string;
   accountNumber: string;
   sequence: string;
@@ -26,18 +32,22 @@ function buildCandidateTm2SignDocs(params: {
   const msg = {
     type: "/bank.MsgSend",
     value: {
-      amount: "0ugnot",
+      amount: params.amountStr,
       from_address: params.address,
       to_address: params.address,
     },
   };
   const memo = `RealmForge Wallet Auth Nonce: ${params.nonce}`;
+  const feeNumeric = params.gasFee.match(/^(\d+)([a-zA-Z]+)$/);
+  const cosmosFeeAmount = feeNumeric
+    ? [{ amount: feeNumeric[1], denom: feeNumeric[2] }]
+    : [{ amount: "0", denom: "ugnot" }];
 
   // Canonical TM2 / Cosmos Amino sorted JSON sign docs across Adena extension variants
   const docCosmosFee = JSON.stringify({
     account_number: params.accountNumber,
     chain_id: params.chainId,
-    fee: { amount: [{ amount: "0", denom: "ugnot" }], gas: "0" },
+    fee: { amount: cosmosFeeAmount, gas: params.gasWanted },
     memo,
     msgs: [msg],
     sequence: params.sequence,
@@ -46,7 +56,7 @@ function buildCandidateTm2SignDocs(params: {
   const docTm2Fee = JSON.stringify({
     account_number: params.accountNumber,
     chain_id: params.chainId,
-    fee: { gas_fee: "0ugnot", gas_wanted: "0" },
+    fee: { gas_fee: params.gasFee, gas_wanted: params.gasWanted },
     memo,
     msgs: [msg],
     sequence: params.sequence,
@@ -91,6 +101,7 @@ export async function POST(req: NextRequest) {
       pubKeyBase64?: string;
       signatureHex?: string;
       encodedTransaction?: string;
+      arbitraryProof?: AdenaSignArbitraryData;
       chainId?: string;
       accountNumber?: string;
       sequence?: string;
@@ -120,15 +131,55 @@ export async function POST(req: NextRequest) {
     }
 
     let sigVerified = false;
+    const challengeMsg = `RealmForge Wallet Auth Nonce: ${nonce}`;
+
+    // Path 0: Adena SignArbitrary (ADR-036 sign/MsgSignData, Fee: None, zero GNOT required)
+    if (body.arbitraryProof) {
+      const proof = body.arbitraryProof;
+      const pubB64 = proof.signature?.pubKey?.value?.trim() || "";
+      const sigB64 = proof.signature?.signature?.trim() || "";
+      const chainIdSigned = proof.signed?.chain_id?.trim() || "";
+      const msgs = proof.signed?.msgs;
+      const msg0 = Array.isArray(msgs) && msgs.length === 1 ? msgs[0] : undefined;
+      const msgSigner = (msg0?.value?.signer || "").trim();
+      const msgDataDecoded = msg0?.value?.data
+        ? Buffer.from(msg0.value.data, "base64").toString("utf8")
+        : "";
+
+      if (
+        pubB64 &&
+        sigB64 &&
+        chainIdSigned.length > 0 &&
+        msg0?.type === "sign/MsgSignData" &&
+        msgSigner.toLowerCase() === address.toLowerCase() &&
+        msgDataDecoded === challengeMsg
+      ) {
+        const pubBytes = new Uint8Array(Buffer.from(pubB64, "base64"));
+        const sigBytes = new Uint8Array(Buffer.from(sigB64, "base64"));
+        const derived = pubkeyToGnoAddress(pubBytes);
+        const signBytes = buildAdenaArbitrarySignBytes({
+          chainId: chainIdSigned,
+          signer: msgSigner,
+          message: challengeMsg,
+        });
+        if (
+          derived &&
+          derived.toLowerCase() === address.toLowerCase() &&
+          verifySecp256k1CompactSig(signBytes, sigBytes, pubBytes)
+        ) {
+          sigVerified = true;
+        }
+      }
+    }
 
     // Path 1: Direct secp256k1 compact 64-byte signature over canonical nonce challenge string
-    if (body.pubKeyBase64 && body.signatureHex) {
+    if (!sigVerified && body.pubKeyBase64 && body.signatureHex) {
       const pubBytes = new Uint8Array(Buffer.from(body.pubKeyBase64, "base64"));
       const sigBytes = new Uint8Array(
         Buffer.from(body.signatureHex.replace(/^0x/i, ""), "hex")
       );
       const derived = pubkeyToGnoAddress(pubBytes);
-      const msgBytes = new TextEncoder().encode(`RealmForge Wallet Auth Nonce: ${nonce}`);
+      const msgBytes = new TextEncoder().encode(challengeMsg);
       if (
         derived &&
         derived.toLowerCase() === address.toLowerCase() &&
@@ -141,7 +192,8 @@ export async function POST(req: NextRequest) {
     // Path 2: TM2 Adena SignTx encodedTransaction protobuf proof
     if (!sigVerified && body.encodedTransaction) {
       const txBytes = new Uint8Array(Buffer.from(body.encodedTransaction, "base64"));
-      const { signatures, memo } = extractTxSignaturesAndMemo(txBytes);
+      const { signatures, memo, gasWanted, gasFee } = extractTxSignaturesAndMemo(txBytes);
+      const sends = extractBankMsgSendsFromTxBytes(txBytes);
       const memoContainsNonce = memo.includes(nonce);
       const matchingSig = signatures.find(
         (s) =>
@@ -149,13 +201,28 @@ export async function POST(req: NextRequest) {
           s.derivedAddress?.toLowerCase() === address.toLowerCase()
       );
       if (memoContainsNonce && matchingSig) {
-        const docs = buildCandidateTm2SignDocs({
-          address,
-          nonce,
-          chainId: body.chainId || "onyx-1",
-          accountNumber: String(body.accountNumber ?? "0"),
-          sequence: String(body.sequence ?? "0"),
-        });
+        const amountCandidates = Array.from(
+          new Set([
+            ...sends.map((s) => `${s.ugnotAmount}ugnot`),
+            "1ugnot",
+            "0ugnot",
+          ])
+        );
+        const feeCandidates = Array.from(new Set([gasFee, "100000ugnot", "0ugnot"]));
+        const docs = amountCandidates.flatMap((amountStr) =>
+          feeCandidates.flatMap((candidateGasFee) =>
+            buildCandidateTm2SignDocs({
+              address,
+              nonce,
+              amountStr,
+              gasFee: candidateGasFee,
+              gasWanted,
+              chainId: body.chainId || "onyx-1",
+              accountNumber: String(body.accountNumber ?? "0"),
+              sequence: String(body.sequence ?? "0"),
+            })
+          )
+        );
         sigVerified = docs.some((doc) =>
           verifySecp256k1CompactSig(
             new TextEncoder().encode(doc),
@@ -184,9 +251,7 @@ export async function POST(req: NextRequest) {
       exp: Date.now() + 86_400_000,
     });
 
-    // Build response first and peek quota using a synthetic verified cookie check
-    const peekReq = req;
-    const quota = await peekAuthorizedQuota(peekReq, address.toLowerCase());
+    const quota = await peekAuthorizedQuota(req, address.toLowerCase(), address.toLowerCase());
     const res = NextResponse.json({
       verified: true,
       wallet: address.toLowerCase(),

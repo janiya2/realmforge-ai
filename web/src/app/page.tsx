@@ -785,7 +785,7 @@ export default function RealmForgeIdePage() {
       appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
       await activateWalletSession(acc.address, localBal);
 
-      // Request lightweight off-chain nonce challenge signature when Adena exposes SignTx
+      // Request lightweight off-chain nonce challenge signature (prefers zero-fee Adena SignArbitrary)
       try {
         const chRes = await fetch(`/api/auth/wallet?address=${encodeURIComponent(acc.address)}`, {
           cache: "no-store",
@@ -793,28 +793,43 @@ export default function RealmForgeIdePage() {
         if (chRes.ok) {
           const ch = (await chRes.json()) as { nonce?: string; message?: string };
           if (ch.nonce && ch.message) {
-            const encodedTx = await signWalletChallengeWithAdena(acc.address, ch.message);
-            if (encodedTx) {
+            const proof = await signWalletChallengeWithAdena(
+              acc.address,
+              ch.message,
+              parseUgnotFromCoins(acc.coins)
+            );
+            if (proof) {
+              const authBody =
+                proof.kind === "arbitrary"
+                  ? {
+                      address: acc.address,
+                      nonce: ch.nonce,
+                      arbitraryProof: proof.arbitraryProof,
+                    }
+                  : {
+                      address: acc.address,
+                      nonce: ch.nonce,
+                      encodedTransaction: proof.encodedTransaction,
+                      chainId: chainNetwork || "onyx-1",
+                      accountNumber: String(acc.accountNumber ?? "0"),
+                      sequence: String(acc.sequence ?? "0"),
+                    };
               const authRes = await fetch("/api/auth/wallet", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  address: acc.address,
-                  nonce: ch.nonce,
-                  encodedTransaction: encodedTx,
-                  chainId: chainNetwork || "onyx-1",
-                  accountNumber: String(acc.accountNumber ?? "0"),
-                  sequence: String(acc.sequence ?? "0"),
-                }),
+                body: JSON.stringify(authBody),
               });
               if (authRes.ok) {
-                appendLog("success", "Cryptographic wallet ownership session authenticated (secp256k1 + nonce).");
+                appendLog(
+                  "success",
+                  "Cryptographic wallet ownership session authenticated (secp256k1 + nonce)."
+                );
               }
             }
           }
         }
       } catch {
-        // Optional SignTx challenge skipped gracefully if user declines or extension builds lack SignTx
+        // Optional challenge signature skipped cleanly if user cancels or extension lacks signing support
       }
     } catch (err: unknown) {
       appendLog("error", `Adena connect error: ${getErrorMessage(err)}`);

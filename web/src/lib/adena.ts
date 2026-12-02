@@ -26,10 +26,32 @@ export interface AdenaTxResult {
   };
 }
 
+export interface AdenaSignArbitraryData {
+  signed?: {
+    chain_id?: string;
+    account_number?: string;
+    sequence?: string;
+    fee?: { amount?: unknown[]; gas?: string };
+    msgs?: Array<{
+      type?: string;
+      value?: { signer?: string; data?: string };
+    }>;
+    memo?: string;
+  };
+  signature?: {
+    pubKey?: { typeUrl?: string; value?: string };
+    signature?: string;
+  };
+}
+
 export interface AdenaProvider {
   AddEstablish: (siteName: string) => Promise<AdenaResponse>;
   SwitchNetwork?: (chainId: string) => Promise<AdenaResponse>;
   GetAccount: () => Promise<AdenaResponse<AdenaAccountData>>;
+  SignArbitrary?: (params: {
+    signer: string;
+    data: string;
+  }) => Promise<AdenaResponse<AdenaSignArbitraryData>>;
   SignTx?: (payload: {
     messages: Array<{ type: string; value: Record<string, unknown> }>;
     gasFee: number;
@@ -260,17 +282,51 @@ export async function sendUgnotTransfer(params: {
   );
 }
 
+export type AdenaWalletChallengeProof =
+  | {
+      kind: "arbitrary";
+      arbitraryProof: AdenaSignArbitraryData;
+    }
+  | {
+      kind: "signtx";
+      encodedTransaction: string;
+    };
+
 /**
- * Requests an off-chain (0-gas, non-broadcast) Adena SignTx signature binding a single-use server
- * nonce challenge for cryptographic wallet ownership authentication when supported by Adena.
+ * Requests an off-chain cryptographic signature proving wallet ownership:
+ * 1. Prefers Adena `SignArbitrary` (ADR-036 `sign/MsgSignData`, Fee: None, works even with 0 GNOT).
+ * 2. Falls back to non-broadcast `SignTx` ONLY when the account holds >= 0.1 GNOT so Adena's
+ *    network-fee validator enables Approve (with 0-fee SignTx disabled by Adena UI).
  */
 export async function signWalletChallengeWithAdena(
   address: string,
-  challengeMessage: string
-): Promise<string | null> {
+  challengeMessage: string,
+  balanceUgnot = 0
+): Promise<AdenaWalletChallengeProof | null> {
   if (typeof window === "undefined") return null;
   const adena = (window as WindowWithAdena).adena;
-  if (!adena || typeof adena.SignTx !== "function") return null;
+  if (!adena) return null;
+
+  if (typeof adena.SignArbitrary === "function") {
+    try {
+      const res = await adena.SignArbitrary({
+        signer: address,
+        data: challengeMessage,
+      });
+      if (res?.status === "success" && res.data?.signature?.signature) {
+        return { kind: "arbitrary", arbitraryProof: res.data };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Fallback for Adena builds lacking SignArbitrary: requires non-zero gasFee/amount for Approve UI
+  if (typeof adena.SignTx !== "function" || balanceUgnot < 100_000) {
+    return null;
+  }
+
   try {
     const res = await adena.SignTx({
       messages: [
@@ -279,16 +335,16 @@ export async function signWalletChallengeWithAdena(
           value: {
             from_address: address,
             to_address: address,
-            amount: "0ugnot",
+            amount: "1ugnot",
           },
         },
       ],
-      gasFee: 0,
-      gasWanted: 0,
+      gasFee: 100_000,
+      gasWanted: 2_000_000,
       memo: challengeMessage,
     });
     if (res?.status === "success" && res.data?.encodedTransaction) {
-      return res.data.encodedTransaction;
+      return { kind: "signtx", encodedTransaction: res.data.encodedTransaction };
     }
     return null;
   } catch {

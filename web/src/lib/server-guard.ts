@@ -436,7 +436,8 @@ export function resolveAuthenticatedLedgerKey(params: {
 export async function reserveAuthorizedQuotaSpend(
   req: NextRequest,
   requestedWallet = "",
-  cost: number
+  cost: number,
+  verifiedWalletOverride?: string
 ): Promise<{
   ok: boolean;
   remaining: number;
@@ -448,12 +449,13 @@ export async function reserveAuthorizedQuotaSpend(
 }> {
   const ip = getClientIp(req);
   const authCookie = readWalletAuthCookie(req);
+  const authenticatedWallet = verifiedWalletOverride || authCookie?.wallet || null;
   const { ledgerKey, walletAuthenticated } = resolveAuthenticatedLedgerKey({
     ip,
     requestedWallet,
-    authenticatedWallet: authCookie?.wallet || null,
+    authenticatedWallet,
   });
-  const effectiveWallet = walletAuthenticated ? authCookie!.wallet : "";
+  const effectiveWallet = walletAuthenticated && authenticatedWallet ? authenticatedWallet : "";
 
   if (isRedisConfigured()) {
     const res = await redisEval<[number, number, string]>(
@@ -525,13 +527,19 @@ export async function refundAuthorizedQuotaSpend(ledgerKey: string, cost: number
 
 export async function peekAuthorizedQuota(
   req: NextRequest,
-  requestedWallet = ""
+  requestedWallet = "",
+  verifiedWalletOverride?: string
 ): Promise<{
   payload: QuotaTokenPayload;
   walletAuthenticated: boolean;
   persistenceMode: "upstash-redis-atomic" | "local-atomic-ledger";
 }> {
-  const spendCheck = await reserveAuthorizedQuotaSpend(req, requestedWallet, 0);
+  const spendCheck = await reserveAuthorizedQuotaSpend(
+    req,
+    requestedWallet,
+    0,
+    verifiedWalletOverride
+  );
   return {
     payload: {
       remaining: spendCheck.remaining,
@@ -935,13 +943,83 @@ export function extractBankMsgSendsFromTxBytes(txBytes: Uint8Array): DecodedMsgS
   return results;
 }
 
-/** Extracts TM2 signatures (top-level field 3 -> pub_key Any + 64-byte signature) and memo (field 4). */
+function extractFirstVarintField(buf: Uint8Array, targetField: number): number | null {
+  let pos = 0;
+  while (pos < buf.length) {
+    const tagRes = readVarint(buf, pos);
+    if (!tagRes || tagRes.value === 0) break;
+    pos = tagRes.next;
+    const fieldNum = Math.floor(tagRes.value / 8);
+    const wireType = tagRes.value & 0x07;
+    if (wireType === 0) {
+      const v = readVarint(buf, pos);
+      if (!v) break;
+      if (fieldNum === targetField) return v.value;
+      pos = v.next;
+    } else if (wireType === 1) {
+      pos += 8;
+    } else if (wireType === 2) {
+      const lenRes = readVarint(buf, pos);
+      if (!lenRes || lenRes.value < 0 || lenRes.next + lenRes.value > buf.length) break;
+      pos = lenRes.next + lenRes.value;
+    } else if (wireType === 5) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return null;
+}
+
+/** Canonical ADR-036 `sign/MsgSignData` byte serializer matching Adena `SignArbitrary`. */
+export function buildAdenaArbitrarySignBytes(params: {
+  chainId: string;
+  signer: string;
+  message: string;
+}): Uint8Array {
+  const b64Data = Buffer.from(params.message, "utf8").toString("base64");
+  const docJson = JSON.stringify({
+    account_number: "0",
+    chain_id: params.chainId,
+    fee: { amount: [], gas: "0" },
+    memo: "",
+    msgs: [
+      {
+        type: "sign/MsgSignData",
+        value: {
+          data: b64Data,
+          signer: params.signer,
+        },
+      },
+    ],
+    sequence: "0",
+  });
+  const escaped = docJson
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+  return new Uint8Array(Buffer.from(escaped, "utf8"));
+}
+
+/** Extracts TM2 signatures (field 3), memo (field 4), and fee metadata (field 2). */
 export function extractTxSignaturesAndMemo(txBytes: Uint8Array): {
   signatures: DecodedTxSignature[];
   memo: string;
+  gasWanted: string;
+  gasFee: string;
 } {
   const topFields = decodeProtobufFields(txBytes);
   const memo = Buffer.from(topFields.get(4)?.[0] || []).toString("utf8");
+  const feeChunk = topFields.get(2)?.[0];
+  let gasWanted = "0";
+  let gasFee = "0ugnot";
+  if (feeChunk) {
+    const feeBytes = decodeProtobufFields(feeChunk);
+    const gasVarint = extractFirstVarintField(feeChunk, 1);
+    if (gasVarint !== null) gasWanted = String(gasVarint);
+    const feeStr = Buffer.from(feeBytes.get(2)?.[0] || []).toString("utf8").trim();
+    if (feeStr) gasFee = feeStr;
+  }
   const signatures: DecodedTxSignature[] = [];
 
   for (const sigChunk of topFields.get(3) || []) {
@@ -970,7 +1048,7 @@ export function extractTxSignaturesAndMemo(txBytes: Uint8Array): {
     });
   }
 
-  return { signatures, memo };
+  return { signatures, memo, gasWanted, gasFee };
 }
 
 function normalizeOnyxTxHashParam(rawHash: string): string | null {
