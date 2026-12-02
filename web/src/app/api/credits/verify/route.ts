@@ -4,8 +4,10 @@ import {
   QUOTA_COOKIE_NAME,
   checkHackathonGrantLimit,
   checkSlidingRateLimit,
+  getClientIp,
   getClientKey,
-  readQuotaCookie,
+  grantVerifiedCreditsInLedger,
+  resolveAuthorizedQuota,
   signQuotaCookie,
   verifyOnyxBoostTx,
 } from "@/lib/server-guard";
@@ -13,19 +15,39 @@ import {
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
-      mode?: "onchain" | "hackathon";
+      mode?: "onchain" | "hackathon" | "status";
       tierId?: PlanTierId;
       txHash?: string;
       walletAddress?: string;
     };
+
+    const walletAddress = (body.walletAddress || req.headers.get("x-gnoforge-wallet") || "").trim();
+
+    if (body.mode === "status") {
+      const auth = await resolveAuthorizedQuota(req, walletAddress);
+      const res = NextResponse.json({
+        verified: true,
+        mode: "status",
+        tier: auth.payload.tier,
+        serverRemaining: auth.payload.remaining,
+        persistenceMode: auth.persistenceMode,
+      });
+      res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(auth.payload), {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 7 * 86400,
+      });
+      return res;
+    }
 
     const tierId = body?.tierId;
     if (!tierId || !(tierId in PLAN_TIERS) || tierId === "free") {
       return NextResponse.json({ error: "Select Lite, Starter, or Pro tier." }, { status: 400 });
     }
 
-    const clientKey = getClientKey(req, body.walletAddress);
-    const rate = checkSlidingRateLimit(`verify:${clientKey}`, 10, 40);
+    const clientKey = getClientKey(req, walletAddress);
+    const rate = await checkSlidingRateLimit(`verify:${clientKey}`, 10, 40);
     if (!rate.ok) {
       return NextResponse.json(
         { error: "Too many verification requests. Please retry shortly." },
@@ -34,23 +56,26 @@ export async function POST(req: NextRequest) {
     }
 
     const tier = PLAN_TIERS[tierId];
-    const { payload } = readQuotaCookie(req, body.walletAddress || "");
+    const ipKey = `ip:${getClientIp(req)}`;
 
     if (body.mode === "hackathon") {
-      const ipOnly = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-      if (!checkHackathonGrantLimit(ipOnly, 2)) {
+      const allowed = await checkHackathonGrantLimit(ipKey, 2);
+      if (!allowed) {
         return NextResponse.json(
-          { error: "Daily free Hackathon Pass limit reached for this client. Use an Onyx-1 GNOT pass!" },
+          {
+            error:
+              "Daily free Hackathon Pass limit (2/day) reached for this client. Use an Onyx-1 GNOT pass!",
+          },
           { status: 429 }
         );
       }
 
-      const nextPayload = {
-        remaining: payload.remaining + tier.credits,
-        tier: tierId,
-        wallet: body.walletAddress || payload.wallet,
-        exp: Date.now() + 7 * 86_400_000,
-      };
+      const nextPayload = await grantVerifiedCreditsInLedger({
+        ipKey,
+        walletAddress,
+        tierId,
+        addCredits: tier.credits,
+      });
       const res = NextResponse.json({
         verified: true,
         mode: "hackathon",
@@ -67,25 +92,28 @@ export async function POST(req: NextRequest) {
     }
 
     if (!body.txHash) {
-      return NextResponse.json({ error: "txHash required for on-chain boost verification." }, { status: 400 });
+      return NextResponse.json(
+        { error: "txHash required for on-chain boost verification." },
+        { status: 400 }
+      );
     }
 
     const check = await verifyOnyxBoostTx({
       txHash: body.txHash,
       tierId,
-      walletAddress: body.walletAddress,
+      walletAddress,
     });
 
     if (!check.ok) {
       return NextResponse.json({ verified: false, error: check.error }, { status: 400 });
     }
 
-    const nextPayload = {
-      remaining: payload.remaining + tier.credits,
-      tier: tierId,
-      wallet: body.walletAddress || payload.wallet,
-      exp: Date.now() + 7 * 86_400_000,
-    };
+    const nextPayload = await grantVerifiedCreditsInLedger({
+      ipKey,
+      walletAddress,
+      tierId,
+      addCredits: tier.credits,
+    });
     const res = NextResponse.json({
       verified: true,
       mode: "onchain",
@@ -100,7 +128,10 @@ export async function POST(req: NextRequest) {
       maxAge: 7 * 86400,
     });
     return res;
-  } catch {
-    return NextResponse.json({ error: "Failed to verify credit boost." }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Credit verification failed" },
+      { status: 500 }
+    );
   }
 }

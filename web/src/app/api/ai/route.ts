@@ -1,15 +1,20 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getErrorMessage } from "@/lib/gno-analyzer";
 import {
   QUOTA_COOKIE_NAME,
   checkSlidingRateLimit,
+  commitQuotaSpend,
   getClientKey,
   getCostForMode,
-  readQuotaCookie,
+  resolveAuthorizedQuota,
+  signAuditReportProvenance,
   signQuotaCookie,
 } from "@/lib/server-guard";
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+const MAX_AUDIT_CHARS = 24_000;
+const MAX_PROMPT_CHARS = 4_000;
 
 const GNO_SYSTEM_PROMPT = `You are GnoAI Assistant inside GnoForge AI — an AI-powered Remix IDE & Custom GRC20 Token Studio for the Gno.land blockchain (Onyx-1 Testnet, GnoVM v0.9).
 
@@ -69,6 +74,10 @@ async function callGemini(promptText: string, jsonMode = false): Promise<string 
   return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
 }
 
+function sha256Prefixed(input: string): string {
+  return `sha256:${crypto.createHash("sha256").update(input, "utf8").digest("hex")}`;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -76,8 +85,8 @@ export async function POST(req: NextRequest) {
     const walletHeader = req.headers.get("x-gnoforge-wallet") || "";
     const clientKey = getClientKey(req, walletHeader);
 
-    // 1. Server-side sliding-window rate limiter (protects GEMINI_API_KEY from curl abuse)
-    const rate = checkSlidingRateLimit(`ai:${clientKey}`, 15, 90);
+    // 1. Server-side persistent sliding-window rate limiter
+    const rate = await checkSlidingRateLimit(`ai:${clientKey}`, 15, 90);
     if (!rate.ok) {
       return NextResponse.json(
         {
@@ -88,10 +97,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Signed server-side credit quota verification (independent of browser localStorage)
+    // 2. Authoritative server ledger + HMAC cookie check (cannot reset free quota by deleting cookies)
     const safeMode = typeof mode === "string" ? mode : "chat";
     const cost = getCostForMode(safeMode);
-    const { payload: quota } = readQuotaCookie(req, walletHeader);
+    const auth = await resolveAuthorizedQuota(req, walletHeader);
+    const quota = auth.payload;
+
     if (quota.remaining < cost) {
       return NextResponse.json(
         {
@@ -103,19 +114,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rawCodeStr = String(code ?? "");
     const safeFileName = String(fileName).slice(0, 120);
-    const safePrompt = String(prompt).slice(0, 4000);
-    const safeCode = String(code).slice(0, 15000);
+    const safePrompt = String(prompt).slice(0, MAX_PROMPT_CHARS);
+    const analyzedCode = rawCodeStr.slice(0, MAX_AUDIT_CHARS);
+    const totalChars = rawCodeStr.length;
+    const analyzedChars = analyzedCode.length;
+    const truncated = totalChars > MAX_AUDIT_CHARS;
 
-    const buildQuotaResponse = (payload: Record<string, unknown>, deductCredits: boolean) => {
+    const buildQuotaResponse = async (
+      payload: Record<string, unknown>,
+      deductCredits: boolean
+    ) => {
       const nextRemaining = deductCredits ? Math.max(0, quota.remaining - cost) : quota.remaining;
-      const res = NextResponse.json({ ...payload, serverRemaining: nextRemaining });
+      if (deductCredits) {
+        await commitQuotaSpend(auth.ledgerKey, nextRemaining, quota.tier, quota.wallet);
+      }
+      const res = NextResponse.json({
+        ...payload,
+        serverRemaining: nextRemaining,
+        persistenceMode: auth.persistenceMode,
+      });
       res.cookies.set(
         QUOTA_COOKIE_NAME,
         signQuotaCookie({
           remaining: nextRemaining,
           tier: quota.tier,
-          wallet: walletHeader || quota.wallet,
+          wallet: quota.wallet,
           exp: Date.now() + 7 * 86_400_000,
         }),
         { httpOnly: true, sameSite: "lax", path: "/", maxAge: 7 * 86400 }
@@ -124,7 +149,9 @@ export async function POST(req: NextRequest) {
     };
 
     if (safeMode === "audit") {
-      const auditPrompt = `Audit the following Gno.land v0.9 smart contract (${safeFileName}) for security vulnerabilities, access control flaws, crossing-realm risks, overflow/panic vectors, and determinism rules.
+      const auditPrompt = `Audit the following Gno.land v0.9 smart contract (${safeFileName}${
+        truncated ? `, PARTIAL SCAN: first ${analyzedChars} of ${totalChars} characters` : ""
+      }) for security vulnerabilities, access control flaws, crossing-realm risks, overflow/panic vectors, and determinism rules.
 Return ONLY valid JSON matching:
 {
   "score": <number 0-100>,
@@ -136,7 +163,7 @@ Return ONLY valid JSON matching:
 }
 
 SOURCE CODE:
-${safeCode.slice(0, 12000)}`;
+${analyzedCode}`;
 
       const aiText = await callGemini(auditPrompt, true);
       if (aiText) {
@@ -148,16 +175,45 @@ ${safeCode.slice(0, 12000)}`;
             Number.isFinite(parsed.score) &&
             typeof parsed.summary === "string"
           ) {
-            return buildQuotaResponse(
+            const boundedScore = Math.max(0, Math.min(100, Math.round(parsed.score)));
+            const highlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
+            const summaryText = truncated
+              ? `[Partial AI Scan: ${analyzedChars}/${totalChars} chars] ${parsed.summary}`
+              : parsed.summary;
+
+            const sourceHash = sha256Prefixed(rawCodeStr);
+            const canonicalReport = JSON.stringify({
+              fileName: safeFileName,
+              sourceHash,
+              score: boundedScore,
+              summary: summaryText,
+              highlights,
+              truncated,
+            });
+            const reportHash = sha256Prefixed(canonicalReport);
+            const reportSig = signAuditReportProvenance({
+              sourceHash,
+              reportHash,
+              score: boundedScore,
+              model: "gemini-2.5-flash",
+            });
+
+            return await buildQuotaResponse(
               {
                 provider: "gemini-2.5-flash",
                 aiAvailable: true,
                 audit: {
-                  score: Math.max(0, Math.min(100, Math.round(parsed.score))),
-                  summary: parsed.summary,
-                  highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
+                  score: boundedScore,
+                  summary: summaryText,
+                  highlights,
                   improvedSnippet:
                     typeof parsed.improvedSnippet === "string" ? parsed.improvedSnippet : undefined,
+                  sourceHash,
+                  reportHash,
+                  reportSig,
+                  truncated,
+                  analyzedChars,
+                  totalChars,
                 },
               },
               true
@@ -167,7 +223,7 @@ ${safeCode.slice(0, 12000)}`;
           // Fall through cleanly without fabricating a fake score
         }
       }
-      return buildQuotaResponse(
+      return await buildQuotaResponse(
         {
           provider: "ai-unavailable",
           aiAvailable: false,
@@ -183,13 +239,14 @@ ${safeCode.slice(0, 12000)}`;
       const testPrompt = `Generate a complete, clean Gno unit test file (\`*_test.gno\`) for ${safeFileName} using Gno v0.9 (\`testing\`, \`gno.land/p/nt/testutils/v0\`, \`gno.land/p/nt/uassert/v0\`). Remember to pass \`cross(cur)\` when calling crossing functions taking \`cur realm\`, and set callers via \`testing.SetOriginCaller(addr)\`.
 
 SOURCE CODE:
-${safeCode.slice(0, 12000)}`;
+${analyzedCode}`;
 
       const aiText = await callGemini(testPrompt, false);
-      return buildQuotaResponse(
+      return await buildQuotaResponse(
         {
           provider: aiText ? "gemini-2.5-flash" : "template-generator",
           aiAvailable: Boolean(aiText),
+          truncated,
           reply:
             aiText ||
             `Here is a starter \`_test.gno\` template for \`${safeFileName}\`:\n\n\`\`\`go\npackage main\n\nimport (\n\t"testing"\n\t"gno.land/p/nt/testutils/v0"\n\t"gno.land/p/nt/uassert/v0"\n)\n\nfunc TestSmoke(cur realm, t *testing.T) {\n\tcaller := testutils.TestAddress("dev")\n\ttesting.SetOriginCaller(caller)\n\tuassert.True(t, caller.String() != "")\n}\n\`\`\``,
@@ -202,12 +259,13 @@ ${safeCode.slice(0, 12000)}`;
       const explainPrompt = `Explain cleanly how ${safeFileName} works on Gno.land: summarize its storage layout, exported functions, wallet interaction flows (\`/vm.m_call\`), and security checks in crisp bullet points.
 
 SOURCE CODE:
-${safeCode.slice(0, 12000)}`;
+${analyzedCode}`;
       const aiText = await callGemini(explainPrompt, false);
-      return buildQuotaResponse(
+      return await buildQuotaResponse(
         {
           provider: aiText ? "gemini-2.5-flash" : "static-explainer",
           aiAvailable: Boolean(aiText),
+          truncated,
           reply:
             aiText ||
             `Contract \`${safeFileName}\` runs inside the GnoVM state machine on Onyx-1. Exported functions accepting \`cur realm\` can be invoked directly from Adena Wallet via \`/vm.m_call\`, while \`Render(path string)\` serves Markdown UI natively on gno.land.`,
@@ -216,21 +274,21 @@ ${safeCode.slice(0, 12000)}`;
       );
     }
 
-    // Default interactive chat mode
     const chatPrompt = `User request: "${safePrompt}"
 
 Currently open editor file (${safeFileName}):
 \`\`\`go
-${safeCode.slice(0, 10000)}
+${analyzedCode}
 \`\`\`
 
 Respond concisely as GnoAI Assistant. If the user asks to write, modify, or fix a smart contract or custom token, return complete valid Gno v0.9 code in a \`\`\`go block ready to apply.`;
 
     const aiText = await callGemini(chatPrompt, false);
-    return buildQuotaResponse(
+    return await buildQuotaResponse(
       {
         provider: aiText ? "gemini-2.5-flash" : "ai-unavailable",
         aiAvailable: Boolean(aiText),
+        truncated,
         reply:
           aiText ||
           "GnoAI rate limit or connectivity check triggered. Use the No-Code Token Wizard on the left rail or verify your `.gno` syntax with the Static Audit runner!",

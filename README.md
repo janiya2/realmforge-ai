@@ -65,13 +65,14 @@ flowchart LR
 - **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click.
 
 ### 3. Security Analyzer, AI Auditor & Immutable On-Chain Registry
-- **Free Local Static Determinism Scanner (`web/src/lib/gno-analyzer.ts`)**: Audits `.gno` & `gnomod.toml` for `GNO-STRUCT`, legacy `std` imports (`GNO-V09-COMPAT`), `GNO-IMPORT-COINS`, `GNO-BANKER-SIG`, goroutines/randomness (`GNO-DETERMINISM`), floating point math (`GNO-FLOAT`), caller origin validation (`GNO-AUTH`), and Explorer `Render()` compliance.
-- **Gemini 2.5 Flash Deep Security Audit**: Computes deterministic SHA-256 digests client-side (`sha256:...`), provides score (`0–100`), vulnerability highlights, and patched `.gno` code snippets.
-- **Namespace-Locked (`🔒`) On-Chain Stamp**: Stamps verified SHA-256 audit attestations directly into `PublishAudit(...)` on `gnoforge.gno` with an auto-locked wallet Registry Realm Path and optional stamp fee.
+- **Free Function-Scoped Static Determinism Scanner (`web/src/lib/gno-analyzer.ts`)**: Parses Gno functions with comment/string-aware brace matching (so one protected function never hides an unprotected sibling) and checks `GNO-STRUCT`, legacy `std` imports (`GNO-V09-COMPAT`), `GNO-IMPORT-COINS`, `GNO-BANKER-SIG`, goroutines/randomness (`GNO-DETERMINISM`), floating point math (`GNO-FLOAT`), per-function caller guards (`GNO-AUTH-01`), `int64` input bounds (`GNO-INPUT-BOUNDS`), `map[...]` state (`GNO-STATE-MAP`), fee accounting (`GNO-FEE-ACCOUNTING`), and Explorer `Render()` compliance.
+- **Gemini 2.5 Flash Deep Security Audit (Separate Section + Provenance)**: Computes FIPS 180-4 SHA-256 digests (`sha256:<64-hex>`) with zero `fnv32` fallback, returns `aiAvailable: false` (never fabricating a fallback score if offline), discloses partial scans (`> 24,000` chars), and signs report digests with a server HMAC provenance signature.
+- **Append-Only, Self-Attested On-Chain Stamp**: Stores non-overwriting revisions (`Revision`, `GetAuditHistoryPage`), separate source & report SHA-256 digests, engine provenance, and derives honest badges (`SELF_ATTESTED_PASS` / `REVIEW_RECOMMENDED` / `HIGH_RISK`) strictly on-chain from score inside `PublishAuditAttested(...)`.
 
-### 4. Multi-Thread GnoAI Assistant (`Chat History` + `+ New`)
+### 4. Multi-Thread GnoAI Assistant (`Chat History` + `+ New`) + Abuse Protection
 - **Saved Multi-Conversation Threads**: Every chat auto-saves with prompt-derived titles, context file tags, message counts, timestamps, and live previews inside the **`History (N)`** drawer (with search, resume, delete, and `+ New` thread creation — synced per Wallet Vault and Guest mode).
 - **1-Click Code Insertion**: Copy snippets, apply code directly into the open file (`Apply`), or create a brand-new `.gno` file (`New File`).
+- **Server Quota Ledger, Rate Limiting & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with sliding-window rate limits (`15/min`, `90/hr`), HMAC-signed `HttpOnly` cookies backed by a durable quota ledger (preventing cookie-clear resets; optional Upstash Redis for serverless), and strict TM2/Cosmos Protobuf wire-decoded `/bank.MsgSend` verification via `/api/credits/verify` (immune to memo spoofing & tx replay).
 
 ### 5. Pure Web3 Identity, Persistent Sessions & Per-Wallet Vault
 - **Adena-Only Auth + Resilient Session Restore**: Restores your Wallet Vault cleanly across page reloads and Adena extension idle auto-locks (never auto-logging you out unless you click Disconnect), and automatically prompts Adena unlock when signing transactions.
@@ -120,7 +121,8 @@ gnoforge-ai/
 │   │   └── gnoforge-favicon.png           # App favicon asset
 │   └── src/
 │       ├── app/
-│       │   ├── api/ai/route.ts            # Server-only Gemini 2.5 Flash codegen/audit endpoint
+│       │   ├── api/ai/route.ts            # Server-only Gemini 2.5 Flash codegen/audit + HMAC provenance
+│       │   ├── api/credits/verify/route.ts # Server ledger sync, Hackathon cap & Protobuf MsgSend verify
 │       │   ├── api/gno/route.ts           # Onyx-1 RPC & ABCI query proxy
 │       │   ├── terms/page.tsx             # Web3 Terms & Privacy Notice route (/terms)
 │       │   ├── layout.tsx                 # Root metadata, fonts & viewport layout
@@ -140,8 +142,9 @@ gnoforge-ai/
 │       │   └── Web3LoginModal.tsx         # Pure Adena Wallet connect + Guest Mode modal
 │       └── lib/
 │           ├── adena.ts                   # Timeout-safe Adena Signer, Establish & /bank.MsgSend helpers
-│           ├── gno-analyzer.ts            # Static GnoVM v0.9 determinism & SHA-256 analyzer
+│           ├── gno-analyzer.ts            # Function-scoped GnoVM v0.9 analyzer & FIPS 180-4 SHA-256
 │           ├── gno-rpc.ts                 # ABCI client (status, balance, qfile, qfuncs, qrender, qeval)
+│           ├── server-guard.ts            # Durable quota ledger, rate limiter & Protobuf MsgSend decoder
 │           ├── templates.ts               # Built-in Gno v0.9 smart contract & GRC20 starter templates
 │           └── wallet-vault.ts            # Per-wallet Vault persistence, portfolio sync & credit ledger
 ├── LICENSE                                # MIT License
@@ -161,8 +164,8 @@ gno test -v .
 ```
 
 Unit tests in `gnoforge_test.gno`:
-- `TestLaunchTokenFaucetAndTransfer`
-- `TestPublishAuditAndRender`
+- `TestLaunchTokenFaucetCooldownCapAndTransfer`
+- `TestPublishAuditHistoryBadgeDerivationAndPagination`
 
 ### 2. Configure & Run the Web IDE
 
@@ -172,17 +175,19 @@ cp .env.example .env.local
 ```
 
 Edit `web/.env.local` with your configuration (secrets stay strictly server-side / ignored by Git):
-- `GEMINI_API_KEY`: Your Google Gemini API key (optional; deterministic fallback guidance applies if omitted)
+- `GEMINI_API_KEY`: Your Google Gemini API key (optional; `aiAvailable: false` honest fallback applies if omitted)
 - `NEXT_PUBLIC_GNO_RPC_URL`: `https://rpc.onyx.testnets.gno.land`
 - `NEXT_PUBLIC_GNO_CHAIN_ID`: `onyx-1`
 - `NEXT_PUBLIC_GNO_FACTORY_REALM`: `gno.land/r/demo/defi/grc20factory`
 - `NEXT_PUBLIC_GNOFORGE_REGISTRY_REALM`: Your deployed GnoForge registry realm path
 - `NEXT_PUBLIC_GNOFORGE_TREASURY_ADDRESS`: Treasury `g1...` address for Testnet Pass GNOT transfers
+- *(Optional production serverless hardening)*: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `GNOFORGE_QUOTA_SECRET`
 
-Install dependencies, verify build, and launch:
+Install dependencies, run security tests, verify build, and launch:
 
 ```bash
 npm install
+npm run test:security
 npx tsc --noEmit
 npx eslint src
 npm run build

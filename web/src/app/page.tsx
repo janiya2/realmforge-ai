@@ -37,6 +37,7 @@ import {
   tryGetSilentAdenaAccount,
 } from "@/lib/adena";
 import {
+  deriveSelfAttestedBadge,
   getErrorMessage,
   isValidSha256Digest,
   runStaticGnoAudit,
@@ -1063,13 +1064,27 @@ export default function GnoForgeIdePage() {
         amountUgnot: meta.ugnotCost,
         memo: `GnoForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
       });
-      setPlanTier(tierId);
-      recordCreditEvent("boost", `${meta.name} Pass (Adena ${meta.gnotCost} GNOT)`, meta.credits, meta.credits);
-      void fetch("/api/credits/verify", {
+      const verifyRes = await fetch("/api/credits/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "onchain", tierId, txHash, walletAddress: addr }),
-      }).catch(() => {});
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (verifyRes.ok && verifyData.verified) {
+        appendLog(
+          "success",
+          `Server verified Onyx-1 MsgSend @ Block #${verifyData.height || "latest"} (server balance: ${Number(
+            verifyData.serverRemaining || 0
+          ).toLocaleString()} credits).`
+        );
+      } else {
+        appendLog(
+          "warn",
+          `On-chain boost broadcast, server quota sync note: ${verifyData.error || "pending finality"}. Click Wallet Sync after confirmation.`
+        );
+      }
+      setPlanTier(tierId);
+      recordCreditEvent("boost", `${meta.name} Pass (Adena ${meta.gnotCost} GNOT)`, meta.credits, meta.credits);
       await finalizeWalletTx(addr, {
         kind: "plan",
         title: `Upgraded to ${meta.name} Pass (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
@@ -1094,15 +1109,30 @@ export default function GnoForgeIdePage() {
     }
   };
 
-  const handleClaimFreeBoost = (tierId: PlanTierId) => {
+  const handleClaimFreeBoost = async (tierId: PlanTierId) => {
     const meta = PLAN_TIERS[tierId];
+    try {
+      const verifyRes = await fetch("/api/credits/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "hackathon", tierId, walletAddress: walletAddress || "" }),
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok || !verifyData.verified) {
+        appendLog(
+          "warn",
+          verifyData.error ||
+            "Hackathon Pass daily server quota reached. Switch to an Onyx-1 GNOT Boost!"
+        );
+        return;
+      }
+    } catch (err: unknown) {
+      appendLog("warn", `Unable to claim Hackathon Pass: ${getErrorMessage(err)}`);
+      return;
+    }
+
     setPlanTier(tierId);
     recordCreditEvent("boost", `Hackathon Pass: ${meta.name}`, meta.credits, meta.credits);
-    void fetch("/api/credits/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "hackathon", tierId, walletAddress: walletAddress || "" }),
-    }).catch(() => {});
     if (walletAddress) {
       recordActivity({
         kind: "plan",
@@ -1132,21 +1162,46 @@ export default function GnoForgeIdePage() {
       return;
     }
     const score = Number(aiAuditResult?.score ?? report.score);
-    const badge = score >= 85 ? "VERIFIED_SECURE" : score >= 65 ? "REVIEW_RECOMMENDED" : "HIGH_RISK";
+    const badge = deriveSelfAttestedBadge(score);
     const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
     const targetPath = activeFile.pkgPath || `gno.land/r/${addr}/${activeFile.name.replace(/\.gno$/, "")}`;
     const targetRegistry = registryRealm.trim() || `gno.land/r/${addr}/gnoforge`;
+    const reportHash =
+      aiAuditResult?.reportHash && isValidSha256Digest(aiAuditResult.reportHash)
+        ? aiAuditResult.reportHash
+        : "";
+    const engineLabel = aiAuditResult ? "gemini-2.5-flash+static-v3" : "gnoforge-static-v3";
 
     setBusyAction("stamp-audit");
     appendLog("info", `Requesting Adena signature to publish SHA-256 Audit Certificate to ${targetRegistry}...`);
     try {
+      let hasAttestedV3 = false;
+      try {
+        const regInspect = await inspectGnoRealm(targetRegistry);
+        hasAttestedV3 = Boolean(
+          regInspect?.funcs?.some((f) => f.FuncName === "PublishAuditAttested")
+        );
+      } catch {
+        hasAttestedV3 = false;
+      }
+
       const { txHash } = await callGnoRealmFunction({
         caller: addr,
         pkgPath: targetRegistry,
-        func: "PublishAudit",
-        args: [targetPath, report.sha256, String(score), badge, summary],
+        func: hasAttestedV3 ? "PublishAuditAttested" : "PublishAudit",
+        args: hasAttestedV3
+          ? [
+              targetPath,
+              report.sha256,
+              reportHash,
+              String(score),
+              summary,
+              engineLabel,
+              aiAuditResult?.reportSig || "",
+            ]
+          : [targetPath, report.sha256, String(score), badge, summary],
         sendUgnot: stampUgnot,
-        memo: `GnoForge Audit Stamp: ${score}/100`,
+        memo: `GnoForge Audit Stamp (${badge}): ${score}/100`,
       });
       appendLog("tx", `On-Chain Audit Certificate published! TxHash: ${txHash}`, txHash);
       const md = await fetchGnoRender(targetRegistry);

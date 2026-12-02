@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import type { NextRequest } from "next/server";
 import {
   AI_CREDIT_COSTS,
@@ -17,36 +20,184 @@ export interface QuotaTokenPayload {
   exp: number;
 }
 
+export interface DecodedMsgSend {
+  fromAddress: string;
+  toAddress: string;
+  ugnotAmount: number;
+}
+
+interface LedgerQuotaEntry {
+  remaining: number;
+  tier: PlanTierId;
+  wallet: string;
+  updatedAt: number;
+}
+
+interface SecurityLedgerState {
+  quotas: Record<string, LedgerQuotaEntry>;
+  claimedTxHashes: Record<
+    string,
+    { wallet: string; tier: PlanTierId; height: string; claimedAt: number }
+  >;
+  hackathonGrants: Record<string, number[]>;
+  rateBuckets: Record<string, number[]>;
+}
+
+const EPHEMERAL_BOOT_SECRET = crypto.randomBytes(32).toString("hex");
 const HMAC_SECRET = crypto
   .createHash("sha256")
   .update(
-    `${process.env.GEMINI_API_KEY || "gnoforge-onyx1-dev-secret"}::gnoforge-quota-v1`
+    `${process.env.GNOFORGE_QUOTA_SECRET || process.env.GEMINI_API_KEY || EPHEMERAL_BOOT_SECRET}::gnoforge-quota-v2`
   )
   .digest("hex");
 
-// Sliding-window in-memory rate limits & anti-replay claim tracking
-const rateBucket = new Map<string, number[]>();
-const hackathonGrantBucket = new Map<string, number[]>();
-const claimedTxHashes = new Set<string>();
+const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || "";
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
+const LEDGER_REDIS_KEY = "gnoforge:security-ledger:v1";
+const LOCAL_LEDGER_PATH = path.join(os.tmpdir(), "gnoforge-security-ledger-v1.json");
 
-export function getClientKey(req: NextRequest, walletAddress?: string): string {
+let memoryLedger: SecurityLedgerState | null = null;
+let writeChain: Promise<void> = Promise.resolve();
+
+function createEmptyLedger(): SecurityLedgerState {
+  return {
+    quotas: {},
+    claimedTxHashes: {},
+    hackathonGrants: {},
+    rateBuckets: {},
+  };
+}
+
+function normalizeLedger(raw: unknown): SecurityLedgerState {
+  if (!raw || typeof raw !== "object") return createEmptyLedger();
+  const obj = raw as Partial<SecurityLedgerState>;
+  return {
+    quotas: obj.quotas && typeof obj.quotas === "object" ? obj.quotas : {},
+    claimedTxHashes:
+      obj.claimedTxHashes && typeof obj.claimedTxHashes === "object" ? obj.claimedTxHashes : {},
+    hackathonGrants:
+      obj.hackathonGrants && typeof obj.hackathonGrants === "object" ? obj.hackathonGrants : {},
+    rateBuckets: obj.rateBuckets && typeof obj.rateBuckets === "object" ? obj.rateBuckets : {},
+  };
+}
+
+function pruneLedger(ledger: SecurityLedgerState): void {
+  const now = Date.now();
+  const oneHourAgo = now - 3_600_000;
+  const oneDayAgo = now - 86_400_000;
+
+  for (const [k, list] of Object.entries(ledger.rateBuckets)) {
+    const filtered = list.filter((ts) => ts > oneHourAgo);
+    if (filtered.length === 0) delete ledger.rateBuckets[k];
+    else ledger.rateBuckets[k] = filtered;
+  }
+
+  for (const [k, list] of Object.entries(ledger.hackathonGrants)) {
+    const filtered = list.filter((ts) => ts > oneDayAgo);
+    if (filtered.length === 0) delete ledger.hackathonGrants[k];
+    else ledger.hackathonGrants[k] = filtered;
+  }
+
+  const quotaKeys = Object.keys(ledger.quotas);
+  if (quotaKeys.length > 4000) {
+    quotaKeys
+      .sort((a, b) => (ledger.quotas[a]?.updatedAt || 0) - (ledger.quotas[b]?.updatedAt || 0))
+      .slice(0, quotaKeys.length - 3500)
+      .forEach((k) => delete ledger.quotas[k]);
+  }
+}
+
+async function loadLedger(): Promise<SecurityLedgerState> {
+  if (UPSTASH_URL && UPSTASH_TOKEN) {
+    try {
+      const res = await fetch(`${UPSTASH_URL}/get/${encodeURIComponent(LEDGER_REDIS_KEY)}`, {
+        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { result?: string | null };
+        if (json.result) {
+          memoryLedger = normalizeLedger(JSON.parse(json.result));
+          return memoryLedger;
+        }
+      }
+    } catch {
+      // fall through cleanly to memory/file ledger
+    }
+  }
+
+  if (memoryLedger) return memoryLedger;
+
+  try {
+    if (fs.existsSync(LOCAL_LEDGER_PATH)) {
+      const raw = fs.readFileSync(LOCAL_LEDGER_PATH, "utf8");
+      memoryLedger = normalizeLedger(JSON.parse(raw));
+      return memoryLedger;
+    }
+  } catch {
+    // ignore corrupt/unavailable temp ledger and start fresh
+  }
+
+  memoryLedger = createEmptyLedger();
+  return memoryLedger;
+}
+
+async function persistLedger(ledger: SecurityLedgerState): Promise<void> {
+  pruneLedger(ledger);
+  memoryLedger = ledger;
+  const serialized = JSON.stringify(ledger);
+
+  writeChain = writeChain.then(async () => {
+    if (UPSTASH_URL && UPSTASH_TOKEN) {
+      try {
+        await fetch(`${UPSTASH_URL}/set/${encodeURIComponent(LEDGER_REDIS_KEY)}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${UPSTASH_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: serialized,
+          cache: "no-store",
+        });
+      } catch {
+        // continue to local fallback
+      }
+    }
+    try {
+      const tmp = `${LOCAL_LEDGER_PATH}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, serialized, "utf8");
+      fs.renameSync(tmp, LOCAL_LEDGER_PATH);
+    } catch {
+      // ignore read-only fs environments (e.g., serverless RO root)
+    }
+  });
+
+  await writeChain;
+}
+
+export function getClientIp(req: NextRequest): string {
   const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   const realIp = req.headers.get("x-real-ip")?.trim();
-  const ip = fwd || realIp || "local";
+  return fwd || realIp || "local";
+}
+
+export function getClientKey(req: NextRequest, walletAddress?: string): string {
+  const ip = getClientIp(req);
   const wallet = (walletAddress || req.headers.get("x-gnoforge-wallet") || "").trim().toLowerCase();
   return wallet ? `${ip}:${wallet}` : ip;
 }
 
-export function checkSlidingRateLimit(
+export async function checkSlidingRateLimit(
   key: string,
   maxPerMinute = 15,
   maxPerHour = 90
-): { ok: true } | { ok: false; retryAfterSec: number } {
+): Promise<{ ok: true } | { ok: false; retryAfterSec: number }> {
+  const ledger = await loadLedger();
   const now = Date.now();
   const oneHourAgo = now - 3_600_000;
   const oneMinuteAgo = now - 60_000;
 
-  const existing = (rateBucket.get(key) || []).filter((ts) => ts > oneHourAgo);
+  const existing = (ledger.rateBuckets[key] || []).filter((ts) => ts > oneHourAgo);
   const lastMin = existing.filter((ts) => ts > oneMinuteAgo);
 
   if (lastMin.length >= maxPerMinute) {
@@ -59,24 +210,20 @@ export function checkSlidingRateLimit(
   }
 
   existing.push(now);
-  rateBucket.set(key, existing);
-
-  // Light pruning if map grows large
-  if (rateBucket.size > 2000) {
-    for (const [k, list] of rateBucket.entries()) {
-      if (list.every((ts) => ts <= oneHourAgo)) rateBucket.delete(k);
-    }
-  }
+  ledger.rateBuckets[key] = existing;
+  await persistLedger(ledger);
   return { ok: true };
 }
 
-export function checkHackathonGrantLimit(ipKey: string, maxPerDay = 2): boolean {
+export async function checkHackathonGrantLimit(ipKey: string, maxPerDay = 2): Promise<boolean> {
+  const ledger = await loadLedger();
   const now = Date.now();
   const dayAgo = now - 86_400_000;
-  const list = (hackathonGrantBucket.get(ipKey) || []).filter((ts) => ts > dayAgo);
+  const list = (ledger.hackathonGrants[ipKey] || []).filter((ts) => ts > dayAgo);
   if (list.length >= maxPerDay) return false;
   list.push(now);
-  hackathonGrantBucket.set(ipKey, list);
+  ledger.hackathonGrants[ipKey] = list;
+  await persistLedger(ledger);
   return true;
 }
 
@@ -133,11 +280,255 @@ export function readQuotaCookie(
   }
 }
 
+/**
+ * Authoritative quota resolution combining the durable server ledger + HMAC cookie.
+ * Deleting browser cookies or spoofing unverified wallet headers CANNOT reset free quota to 10,000.
+ */
+export async function resolveAuthorizedQuota(
+  req: NextRequest,
+  walletAddress = ""
+): Promise<{
+  payload: QuotaTokenPayload;
+  ledgerKey: string;
+  ipKey: string;
+  persistenceMode: "upstash-redis" | "durable-file-ledger";
+}> {
+  const ledger = await loadLedger();
+  const ip = getClientIp(req);
+  const ipKey = `ip:${ip}`;
+  const cleanWallet = walletAddress.trim().toLowerCase();
+  const walletKey = cleanWallet ? `w:${cleanWallet}` : "";
+  const { payload: cookiePayload, hadValidCookie } = readQuotaCookie(req, cleanWallet);
+
+  const ipEntry = ledger.quotas[ipKey];
+  const walletEntry = walletKey ? ledger.quotas[walletKey] : undefined;
+
+  // Paid / server-boosted wallets track their own verified balance; unverified free callers share IP free budget.
+  const useWalletLedger = Boolean(walletEntry && walletEntry.tier !== "free");
+  const ledgerKey = useWalletLedger ? walletKey : ipKey;
+  const activeEntry = useWalletLedger ? walletEntry! : ipEntry;
+
+  let remaining: number;
+  let tier: PlanTierId;
+
+  if (activeEntry) {
+    // Never allow cookie deletion or stale cookie inflation to bump quota above authoritative server ledger
+    remaining = hadValidCookie
+      ? Math.min(activeEntry.remaining, cookiePayload.remaining)
+      : activeEntry.remaining;
+    tier = activeEntry.tier;
+  } else {
+    remaining = hadValidCookie
+      ? Math.min(DEFAULT_FREE_CREDITS, cookiePayload.remaining)
+      : DEFAULT_FREE_CREDITS;
+    tier = "free";
+    ledger.quotas[ledgerKey] = {
+      remaining,
+      tier,
+      wallet: cleanWallet,
+      updatedAt: Date.now(),
+    };
+    await persistLedger(ledger);
+  }
+
+  return {
+    payload: {
+      remaining: Math.max(0, Math.floor(remaining)),
+      tier,
+      wallet: cleanWallet || activeEntry?.wallet || "",
+      exp: Date.now() + 7 * 86_400_000,
+    },
+    ledgerKey,
+    ipKey,
+    persistenceMode: UPSTASH_URL && UPSTASH_TOKEN ? "upstash-redis" : "durable-file-ledger",
+  };
+}
+
+export async function commitQuotaSpend(
+  ledgerKey: string,
+  nextRemaining: number,
+  tier: PlanTierId,
+  walletAddress = ""
+): Promise<void> {
+  const ledger = await loadLedger();
+  ledger.quotas[ledgerKey] = {
+    remaining: Math.max(0, Math.floor(nextRemaining)),
+    tier,
+    wallet: walletAddress.trim().toLowerCase(),
+    updatedAt: Date.now(),
+  };
+  await persistLedger(ledger);
+}
+
+export async function grantVerifiedCreditsInLedger(params: {
+  ipKey: string;
+  walletAddress?: string;
+  tierId: PlanTierId;
+  addCredits: number;
+  maxCap?: number;
+}): Promise<QuotaTokenPayload> {
+  const ledger = await loadLedger();
+  const cleanWallet = (params.walletAddress || "").trim().toLowerCase();
+  const ledgerKey = cleanWallet ? `w:${cleanWallet}` : params.ipKey;
+  const existing = ledger.quotas[ledgerKey] || ledger.quotas[params.ipKey];
+  const baseRemaining = existing ? existing.remaining : DEFAULT_FREE_CREDITS;
+  const nextRemaining = Math.min(
+    params.maxCap ?? 2_000_000,
+    baseRemaining + Math.max(0, Math.floor(params.addCredits))
+  );
+
+  const entry: LedgerQuotaEntry = {
+    remaining: nextRemaining,
+    tier: params.tierId,
+    wallet: cleanWallet,
+    updatedAt: Date.now(),
+  };
+  ledger.quotas[ledgerKey] = entry;
+  // Also advance IP entry if boosting without a wallet so hackathon boosts can't double-reset via IP fallback
+  if (!cleanWallet) {
+    ledger.quotas[params.ipKey] = entry;
+  }
+  await persistLedger(ledger);
+
+  return {
+    remaining: nextRemaining,
+    tier: params.tierId,
+    wallet: cleanWallet,
+    exp: Date.now() + 7 * 86_400_000,
+  };
+}
+
+export function signAuditReportProvenance(params: {
+  sourceHash: string;
+  reportHash: string;
+  score: number;
+  model: string;
+}): string {
+  const message = `${params.sourceHash}|${params.reportHash}|${params.score}|${params.model}`;
+  const hex = crypto.createHmac("sha256", HMAC_SECRET).update(message).digest("hex");
+  return `hmac-sha256:${hex.slice(0, 32)}`;
+}
+
 export function getCostForMode(mode: string): number {
   if (mode === "audit") return AI_CREDIT_COSTS.audit;
   if (mode === "generate_tests") return AI_CREDIT_COSTS.generate_tests;
   if (mode === "explain") return AI_CREDIT_COSTS.explain;
   return AI_CREDIT_COSTS.chat;
+}
+
+function readVarint(buf: Uint8Array, offset: number): { value: number; next: number } | null {
+  let result = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < buf.length && shift < 49) {
+    const byte = buf[pos++];
+    result += (byte & 0x7f) * 2 ** shift;
+    if ((byte & 0x80) === 0) return { value: result, next: pos };
+    shift += 7;
+  }
+  return null;
+}
+
+function decodeProtobufFields(buf: Uint8Array): Map<number, Uint8Array[]> {
+  const fields = new Map<number, Uint8Array[]>();
+  let pos = 0;
+  while (pos < buf.length) {
+    const tagRes = readVarint(buf, pos);
+    if (!tagRes || tagRes.value === 0) break;
+    const tag = tagRes.value;
+    pos = tagRes.next;
+    const fieldNum = Math.floor(tag / 8);
+    const wireType = tag & 0x07;
+
+    if (wireType === 0) {
+      const v = readVarint(buf, pos);
+      if (!v) break;
+      pos = v.next;
+    } else if (wireType === 1) {
+      pos += 8;
+    } else if (wireType === 2) {
+      const lenRes = readVarint(buf, pos);
+      if (!lenRes || lenRes.value < 0 || lenRes.next + lenRes.value > buf.length) break;
+      const slice = buf.slice(lenRes.next, lenRes.next + lenRes.value);
+      const list = fields.get(fieldNum) || [];
+      list.push(slice);
+      fields.set(fieldNum, list);
+      pos = lenRes.next + lenRes.value;
+    } else if (wireType === 5) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return fields;
+}
+
+function parseUgnotCoinsField(chunks: Uint8Array[]): number {
+  let total = 0;
+  for (const chunk of chunks) {
+    const asText = Buffer.from(chunk).toString("utf8");
+    // 1. Gno TM2 string format: e.g. "250000ugnot" or "100uatom,250000ugnot"
+    if (/^[0-9a-zA-Z,/._-]+$/.test(asText)) {
+      const match = asText.match(/(?:^|,)(\d+)ugnot(?:$|,)/i);
+      if (match) {
+        total += Number(match[1]);
+        continue;
+      }
+    }
+    // 2. Cosmos Coin sub-message fallback: field 1 = denom, field 2 = amount
+    const coinFields = decodeProtobufFields(chunk);
+    const denom = Buffer.from(coinFields.get(1)?.[0] || []).toString("utf8");
+    const amount = Buffer.from(coinFields.get(2)?.[0] || []).toString("utf8");
+    if (denom === "ugnot" && /^\d+$/.test(amount)) {
+      total += Number(amount);
+    }
+  }
+  return Number.isFinite(total) ? total : 0;
+}
+
+/**
+ * Decodes TM2 / Cosmos Protobuf `msgs` (Top-level field 1) strictly, ignoring `memo` (field 4)
+ * and `fee` (field 2), and extracts structured `/bank.MsgSend` transfers (`from`, `to`, `ugnot`).
+ */
+export function extractBankMsgSendsFromTxBytes(txBytes: Uint8Array): DecodedMsgSend[] {
+  const results: DecodedMsgSend[] = [];
+  const topFields = decodeProtobufFields(txBytes);
+
+  const inspectAnyMessages = (anyChunks: Uint8Array[]) => {
+    for (const anyBytes of anyChunks) {
+      const anyFields = decodeProtobufFields(anyBytes);
+      const typeUrl = Buffer.from(anyFields.get(1)?.[0] || []).toString("utf8");
+      if (typeUrl !== "/bank.MsgSend") continue;
+      const valueBytes = anyFields.get(2)?.[0];
+      if (!valueBytes) continue;
+
+      const msgFields = decodeProtobufFields(valueBytes);
+      const fromAddress = Buffer.from(msgFields.get(1)?.[0] || []).toString("utf8").trim();
+      const toAddress = Buffer.from(msgFields.get(2)?.[0] || []).toString("utf8").trim();
+      const ugnotAmount = parseUgnotCoinsField(msgFields.get(3) || []);
+
+      if (fromAddress && toAddress && ugnotAmount > 0) {
+        results.push({ fromAddress, toAddress, ugnotAmount });
+      }
+    }
+  };
+
+  // TM2 std.Tx: field 1 contains repeated google.protobuf.Any messages; field 4 is memo (never parsed)
+  inspectAnyMessages(topFields.get(1) || []);
+
+  // Fallback for Cosmos TxRaw -> TxBody (field 1 body_bytes -> field 1 repeated Any)
+  if (results.length === 0) {
+    const firstChunk = topFields.get(1)?.[0];
+    if (firstChunk) {
+      const firstFields = decodeProtobufFields(firstChunk);
+      const typeUrlCheck = Buffer.from(firstFields.get(1)?.[0] || []).toString("utf8");
+      if (!typeUrlCheck.startsWith("/")) {
+        inspectAnyMessages(firstFields.get(1) || []);
+      }
+    }
+  }
+
+  return results;
 }
 
 function normalizeOnyxTxHashParam(rawHash: string): string | null {
@@ -172,8 +563,19 @@ export async function verifyOnyxBoostTx(params: {
   if (!hashParam) {
     return { ok: false, error: "Invalid Onyx-1 transaction hash format." };
   }
-  if (claimedTxHashes.has(hashParam)) {
-    return { ok: false, error: "Transaction hash already verified and claimed." };
+
+  const ledger = await loadLedger();
+  const prevClaim = ledger.claimedTxHashes[hashParam];
+  if (prevClaim) {
+    const reqWallet = (params.walletAddress || "").trim().toLowerCase();
+    // Allow idempotent re-restore for same wallet on initial vault sync without granting duplicate credits
+    return {
+      ok: false,
+      error:
+        reqWallet && reqWallet === prevClaim.wallet.toLowerCase()
+          ? "Transaction hash already redeemed for this wallet."
+          : "Transaction hash already claimed.",
+    };
   }
 
   const rpcUrl = process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land";
@@ -201,23 +603,41 @@ export async function verifyOnyxBoostTx(params: {
   if (json.result.tx_result?.ResponseBase?.Error) {
     return { ok: false, error: "On-chain transaction failed execution." };
   }
-
-  const decodedTx = json.result.tx
-    ? Buffer.from(json.result.tx, "base64").toString("utf8")
-    : "";
-  if (!decodedTx.includes("/bank.MsgSend")) {
-    return { ok: false, error: "Transaction is not a /bank.MsgSend payment." };
-  }
-  if (!decodedTx.includes(GNOFORGE_TREASURY_ADDRESS)) {
-    return { ok: false, error: "Transaction recipient does not match Platform Owner Treasury." };
-  }
-  if (!decodedTx.includes(`${tier.ugnotCost}ugnot`)) {
-    return { ok: false, error: `Transaction amount does not include ${tier.ugnotCost}ugnot.` };
-  }
-  if (params.walletAddress && !decodedTx.includes(params.walletAddress.trim())) {
-    return { ok: false, error: "Transaction sender does not match connected wallet address." };
+  if (!json.result.tx) {
+    return { ok: false, error: "Missing raw transaction payload from Onyx-1 RPC." };
   }
 
-  claimedTxHashes.add(hashParam);
+  const txBytes = new Uint8Array(Buffer.from(json.result.tx, "base64"));
+  const sends = extractBankMsgSendsFromTxBytes(txBytes);
+  if (sends.length === 0) {
+    return { ok: false, error: "Decoded protobuf transaction contains no /bank.MsgSend message." };
+  }
+
+  const expectedRecipient = GNOFORGE_TREASURY_ADDRESS.trim().toLowerCase();
+  const expectedSender = params.walletAddress?.trim().toLowerCase();
+
+  const matchingSend = sends.find((msg) => {
+    const toOk = msg.toAddress.toLowerCase() === expectedRecipient;
+    const amountOk = msg.ugnotAmount >= tier.ugnotCost;
+    const fromOk = !expectedSender || msg.fromAddress.toLowerCase() === expectedSender;
+    return toOk && amountOk && fromOk;
+  });
+
+  if (!matchingSend) {
+    return {
+      ok: false,
+      error: `Structured MsgSend check failed: expected >=${tier.ugnotCost}ugnot from ${
+        params.walletAddress || "wallet"
+      } to ${GNOFORGE_TREASURY_ADDRESS}.`,
+    };
+  }
+
+  ledger.claimedTxHashes[hashParam] = {
+    wallet: matchingSend.fromAddress,
+    tier: params.tierId,
+    height: String(json.result.height || ""),
+    claimedAt: Date.now(),
+  };
+  await persistLedger(ledger);
   return { ok: true, height: String(json.result.height || "") };
 }
