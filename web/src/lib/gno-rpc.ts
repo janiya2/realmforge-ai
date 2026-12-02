@@ -7,7 +7,7 @@ export const DEFAULT_FACTORY_REALM =
 export const DEFAULT_REGISTRY_REALM =
   process.env.NEXT_PUBLIC_REALMFORGE_REGISTRY_REALM ||
   process.env.NEXT_PUBLIC_GNOFORGE_REGISTRY_REALM ||
-  "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge";
+  "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803";
 export const LEGACY_DEFAULT_REGISTRY_REALM =
   "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge";
 

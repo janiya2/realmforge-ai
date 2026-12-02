@@ -4,10 +4,11 @@
 
 > **Notice:** *RealmForge AI is an independent open-source community developer tool built for the Gnome Tavern Hackathon. It is not affiliated with, endorsed by, or an official product of Gno.land.*
 
+[![CI (GnoVM + Web Security)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15.2.3-black?logo=next.js)](https://nextjs.org/)
 [![Target Network](https://img.shields.io/badge/Network-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
 [![Auth](https://img.shields.io/badge/Auth-Pure%20Adena%20Web3-10b981)](https://adena.app/)
-[![Database](https://img.shields.io/badge/Web2%20DB-Zero%20(100%25%20On--Chain%20%2B%20Vault)-6366f1)](#architecture)
+[![Database](https://img.shields.io/badge/Storage-Upstash%20Redis%20Atomic%20%2B%20On--Chain-6366f1)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 RealmForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE** and **VS Code** with Gno.land's deterministic Go-based smart contracts (`gno = "0.9"`), **Pure Adena Web3 Authentication**, **No-Code GRC20 launching**, live ABCI chain state inspection (`vm/qrender`, `vm/qfuncs`, `vm/qfile`, `vm/qeval`), and **Gemini 2.5 Flash RealmAI Auditing** — **with zero centralized Web2 database or custodial logins**.
@@ -206,8 +207,10 @@ Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx`
 
 ## Live On-Chain Deployments (`onyx-1`)
 
-- **Core RealmForge Target Namespace:**
-  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge`
+- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9 — Live & Verified):**
+  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803`
+  - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803
+  - Deploy TxHash: [`775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff)
 - **Historical Early Testnet Deployments (backward-compatible in Wallet Vault):**
   - Core Registry v1 Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)
   - `$LKRX` Lanka Coin Testnet Deploy (`_v2`): https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2
