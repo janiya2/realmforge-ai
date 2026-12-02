@@ -349,11 +349,16 @@ export default function WalletHistoryPanel({
                           </span>
                         </div>
                         <div className="text-[10px] font-mono text-slate-400 truncate">
-                          {aud.auditHash}
+                          Src: {aud.auditHash}
                         </div>
-                        {aud.engine && (
+                        {aud.reportHash && aud.reportHash !== aud.auditHash && (
+                          <div className="text-[9.5px] font-mono text-emerald-300/80 truncate">
+                            Rpt: {aud.reportHash}
+                          </div>
+                        )}
+                        {(aud.engine || aud.attestation) && (
                           <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                            Engine: {aud.engine} (self-attested)
+                            {aud.attestation || "WALLET_SELF_ATTESTED"} · {aud.engine || "gnoforge"}
                           </div>
                         )}
                         <div className="flex items-center justify-between text-[10px] text-slate-500">

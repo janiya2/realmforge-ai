@@ -24,6 +24,7 @@ export function buildCustomGrc20Template(opts: {
 package ${pkg}
 
 import (
+	"chain/runtime"
 	"strings"
 	"time"
 
@@ -40,14 +41,16 @@ const (
 	InitialSupply  = int64(${opts.initialSupply})
 	FaucetAmount   = int64(${opts.faucetDrip})
 	FaucetCooldown = 24 * time.Hour
+	MaxFaucetMint  = int64(${Math.max(opts.faucetDrip * 1000, 0)})
 )
 
 var (
-	Token      *grc20.Token
-	ledger     *grc20.PrivateLedger
-	userTeller grc20.Teller
-	lastClaim  avl.Tree
-	owner      address
+	Token        *grc20.Token
+	ledger       *grc20.PrivateLedger
+	userTeller   grc20.Teller
+	lastClaim    avl.Tree
+	faucetMinted int64
+	owner        address
 )
 
 func init(cur realm) {
@@ -77,8 +80,12 @@ func TransferFrom(cur realm, from, to address, amount int64) {
 }
 
 func Faucet(cur realm) {
+	runtime.AssertOriginCall()
 	if FaucetAmount <= 0 {
 		panic("${pkg}: faucet disabled")
+	}
+	if MaxFaucetMint > 0 && faucetMinted+FaucetAmount > MaxFaucetMint {
+		panic("${pkg}: faucet emission cap reached")
 	}
 	caller := cur.Previous().Address()
 	now := time.Now().Unix()
@@ -86,12 +93,16 @@ func Faucet(cur realm) {
 		panic("${pkg}: daily faucet cooldown active")
 	}
 	lastClaim.Set(caller.String(), now)
+	faucetMinted += FaucetAmount
 	check(ledger.Mint(caller, FaucetAmount))
 }
 
 func Mint(cur realm, to address, amount int64) {
 	if cur.Previous().Address() != owner {
 		panic("${pkg}: only deployer can mint")
+	}
+	if amount <= 0 {
+		panic("${pkg}: mint amount must be positive")
 	}
 	check(ledger.Mint(to, amount))
 }
@@ -124,6 +135,7 @@ export const INITIAL_WORKSPACE_FILES: WorkspaceFile[] = [
 import (
 	"chain/runtime"
 	"chain/runtime/unsafe"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,7 +148,11 @@ import (
 	"gno.land/r/nt/grc20reg/v0"
 )
 
-const DefaultFaucetCooldownSec int64 = 3600 // 1 hour per wallet per token
+const (
+	DefaultFaucetCooldownSec int64 = 3600 // 1 hour per wallet per token
+	DefaultMaxFaucetClaims   int64 = 1000 // Lifetime faucet cap = faucet * 1000 per token
+	MaxAuditPageSize         int   = 50
+)
 
 type tokenInstance struct {
 	token          *grc20.Token
@@ -144,6 +160,8 @@ type tokenInstance struct {
 	admin          *ownable.Ownable
 	faucet         int64
 	faucetCooldown int64
+	faucetCap      int64
+	faucetMinted   int64
 	lastClaims     avl.Tree
 	creator        address
 	createdAt      int64
@@ -155,6 +173,9 @@ type AuditRecord struct {
 	Revision    int
 	TargetRealm string
 	AuditHash   string
+	ReportHash  string
+	ReportSig   string
+	Attestation string
 	Score       int
 	Badge       string
 	Summary     string
@@ -203,12 +224,19 @@ func LaunchToken(cur realm, name, symbol string, decimals int, initialMint, fauc
 		checkErr(ledger.Mint(caller, initialMint))
 	}
 
+	faucetCap := int64(0)
+	if faucet > 0 {
+		faucetCap = faucet * DefaultMaxFaucetClaims
+	}
+
 	inst := &tokenInstance{
 		token:          token,
 		ledger:         ledger,
 		admin:          ownable.NewWithAddress(caller),
 		faucet:         faucet,
 		faucetCooldown: DefaultFaucetCooldownSec,
+		faucetCap:      faucetCap,
+		faucetMinted:   0,
 		creator:        caller,
 		createdAt:      time.Now().Unix(),
 	}
@@ -223,6 +251,9 @@ func FaucetClaim(cur realm, symbol string) {
 	if inst.faucet <= 0 {
 		panic("gnoforge: faucet is disabled for this token")
 	}
+	if inst.faucetCap > 0 && inst.faucetMinted+inst.faucet > inst.faucetCap {
+		panic("gnoforge: lifetime faucet emission cap reached for this token")
+	}
 	caller := cur.Previous().Address()
 	now := time.Now().Unix()
 	if prev := inst.lastClaims.Get(caller.String()); prev != nil {
@@ -232,8 +263,18 @@ func FaucetClaim(cur realm, symbol string) {
 		}
 	}
 	inst.lastClaims.Set(caller.String(), now)
+	inst.faucetMinted += inst.faucet
 	checkErr(inst.ledger.Mint(caller, inst.faucet))
 	inst.faucetHits++
+}
+
+func SetFaucetCap(cur realm, symbol string, newCap int64) {
+	inst := mustGetToken(symbol)
+	inst.admin.AssertOwnedBy(cur.Previous().Address())
+	if newCap < 0 || newCap < inst.faucetMinted {
+		panic("gnoforge: cap must be non-negative and >= already faucet-minted supply")
+	}
+	inst.faucetCap = newCap
 }
 
 func TransferToken(cur realm, symbol string, to address, amount int64) {
@@ -252,36 +293,50 @@ func MintToken(cur realm, symbol string, to address, amount int64) {
 	checkErr(inst.ledger.Mint(to, amount))
 }
 
-// PublishAudit records an append-only audit attestation (never overwrites prior history).
+// PublishAudit records an append-only audit attestation (badge always derived on-chain).
 func PublishAudit(cur realm, targetRealm, auditHash string, score int, badge, summary string) {
-	PublishAuditWithEngine(cross(cur), targetRealm, auditHash, score, badge, summary, "gnoforge-ide-self-attested")
+	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, "gnoforge-ide-self-attested", "")
 }
 
 func PublishAuditWithEngine(cur realm, targetRealm, auditHash string, score int, badge, summary, engine string) {
+	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, engine, "")
+}
+
+func PublishAuditAttested(cur realm, targetRealm, sourceHash, reportHash string, score int, summary, engine, serverSig string) {
 	runtime.AssertOriginCall()
 	cleanTarget := strings.TrimSpace(targetRealm)
-	cleanHash := strings.ToLower(strings.TrimSpace(auditHash))
-	cleanBadge := strings.TrimSpace(badge)
+	cleanSourceHash := strings.ToLower(strings.TrimSpace(sourceHash))
+	cleanReportHash := strings.ToLower(strings.TrimSpace(reportHash))
 	cleanSummary := strings.TrimSpace(summary)
 	cleanEngine := strings.TrimSpace(engine)
+	cleanSig := strings.TrimSpace(serverSig)
+
 	if cleanEngine == "" {
 		cleanEngine = "gnoforge-ide-self-attested"
 	}
-
-	if cleanTarget == "" || !isValidSha256(cleanHash) {
-		panic("gnoforge: targetRealm and valid sha256:<64-hex> digest are required")
+	if cleanTarget == "" || !isValidSha256(cleanSourceHash) {
+		panic("gnoforge: targetRealm and valid sha256:<64-hex> source digest are required")
+	}
+	if cleanReportHash != "" && !isValidSha256(cleanReportHash) {
+		panic("gnoforge: reportHash must be empty or a valid sha256:<64-hex> digest")
+	}
+	if cleanReportHash == "" {
+		cleanReportHash = cleanSourceHash
 	}
 	if score < 0 || score > 100 {
 		panic("gnoforge: score must be between 0 and 100")
 	}
-	if cleanBadge == "" {
-		if score >= 85 {
-			cleanBadge = "VERIFIED_SECURE"
-		} else if score >= 65 {
-			cleanBadge = "REVIEW_RECOMMENDED"
-		} else {
-			cleanBadge = "HIGH_RISK"
-		}
+
+	derivedBadge := "HIGH_RISK"
+	if score >= 85 {
+		derivedBadge = "SELF_ATTESTED_PASS"
+	} else if score >= 65 {
+		derivedBadge = "REVIEW_RECOMMENDED"
+	}
+
+	attestation := "WALLET_SELF_ATTESTED"
+	if cleanSig != "" {
+		attestation = "AI_REPORT_LINKED"
 	}
 
 	caller := cur.Previous().Address()
@@ -298,9 +353,12 @@ func PublishAuditWithEngine(cur realm, targetRealm, auditHash string, score int,
 		ID:          id,
 		Revision:    len(targetIDs) + 1,
 		TargetRealm: cleanTarget,
-		AuditHash:   cleanHash,
+		AuditHash:   cleanSourceHash,
+		ReportHash:  cleanReportHash,
+		ReportSig:   cleanSig,
+		Attestation: attestation,
 		Score:       score,
-		Badge:       cleanBadge,
+		Badge:       derivedBadge,
 		Summary:     cleanSummary,
 		Engine:      cleanEngine,
 		Auditor:     caller,
@@ -334,9 +392,51 @@ func GetAuditSummary(targetRealm string) string {
 	}
 	r := v.(*AuditRecord)
 	return ufmt.Sprintf(
-		"%s | score=%d/100 | rev=%d/%d | hash=%s | engine=%s | auditor=%s",
-		r.Badge, r.Score, r.Revision, GetAuditCountForTarget(clean), r.AuditHash, r.Engine, r.Auditor.String(),
+		"%s (%s) | score=%d/100 | rev=%d/%d | src=%s | rpt=%s | engine=%s | auditor=%s",
+		r.Badge, r.Attestation, r.Score, r.Revision, GetAuditCountForTarget(clean), r.AuditHash, r.ReportHash, r.Engine, r.Auditor.String(),
 	)
+}
+
+func GetAuditHistoryPage(targetRealm string, offset, limit int) string {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > MaxAuditPageSize {
+		limit = MaxAuditPageSize
+	}
+
+	cleanTarget := strings.TrimSpace(targetRealm)
+	ids := auditHistory
+	if cleanTarget != "" && cleanTarget != "*" {
+		v := targetAudits.Get(cleanTarget)
+		if v == nil {
+			return ufmt.Sprintf(\`{"total":0,"offset":%d,"limit":%d,"items":[]}\`, offset, limit)
+		}
+		ids = v.([]string)
+	}
+
+	total := len(ids)
+	var ab strings.Builder
+	ab.WriteString("[")
+	emitted := 0
+	for revIdx := total - 1 - offset; revIdx >= 0 && emitted < limit; revIdx-- {
+		key := ids[revIdx]
+		rv := auditRecords.Get(key)
+		if rv == nil {
+			continue
+		}
+		r := rv.(*AuditRecord)
+		if emitted > 0 {
+			ab.WriteString(",")
+		}
+		ab.WriteString(auditRecordToJSON(r))
+		emitted++
+	}
+	ab.WriteString("]")
+	return ufmt.Sprintf(\`{"total":%d,"offset":%d,"limit":%d,"items":%s}\`, total, offset, limit, ab.String())
 }
 
 func GetRegistryJSON() string {
@@ -349,13 +449,15 @@ func GetRegistryJSON() string {
 			tb.WriteString(",")
 		}
 		tb.WriteString(ufmt.Sprintf(
-			\`{"name":%q,"symbol":%q,"decimals":%d,"supply":%d,"faucet":%d,"faucetCooldown":%d,"faucetHits":%d,"creator":%q,"createdAt":%d}\`,
+			\`{"name":%q,"symbol":%q,"decimals":%d,"supply":%d,"faucet":%d,"faucetCooldown":%d,"faucetCap":%d,"faucetMinted":%d,"faucetHits":%d,"creator":%q,"createdAt":%d}\`,
 			inst.token.GetName(),
 			inst.token.GetSymbol(),
 			inst.token.GetDecimals(),
 			inst.token.ReadonlyTeller().TotalSupply(),
 			inst.faucet,
 			inst.faucetCooldown,
+			inst.faucetCap,
+			inst.faucetMinted,
 			inst.faucetHits,
 			inst.creator.String(),
 			inst.createdAt,
@@ -365,24 +467,31 @@ func GetRegistryJSON() string {
 
 	var ab strings.Builder
 	ab.WriteString("[")
-	for i := len(auditHistory) - 1; i >= 0; i-- {
+	emitted := 0
+	for i := len(auditHistory) - 1; i >= 0 && emitted < MaxAuditPageSize; i-- {
 		key := auditHistory[i]
 		v := auditRecords.Get(key)
 		if v == nil {
 			continue
 		}
 		r := v.(*AuditRecord)
-		if i < len(auditHistory)-1 {
+		if emitted > 0 {
 			ab.WriteString(",")
 		}
-		ab.WriteString(ufmt.Sprintf(
-			\`{"id":%d,"revision":%d,"targetRealm":%q,"auditHash":%q,"score":%d,"badge":%q,"summary":%q,"engine":%q,"auditor":%q,"stampUgnot":%d,"timestamp":%d}\`,
-			r.ID, r.Revision, r.TargetRealm, r.AuditHash, r.Score, r.Badge, r.Summary, r.Engine, r.Auditor.String(), r.StampUgnot, r.Timestamp,
-		))
+		ab.WriteString(auditRecordToJSON(r))
+		emitted++
 	}
 	ab.WriteString("]")
 
-	return ufmt.Sprintf(\`{"tokens":%s,"audits":%s}\`, tb.String(), ab.String())
+	return ufmt.Sprintf(\`{"tokens":%s,"audits":%s,"totalAudits":%d}\`, tb.String(), ab.String(), len(auditHistory))
+}
+
+func auditRecordToJSON(r *AuditRecord) string {
+	return ufmt.Sprintf(
+		\`{"id":%d,"revision":%d,"targetRealm":%q,"auditHash":%q,"reportHash":%q,"reportSig":%q,"attestation":%q,"score":%d,"badge":%q,"summary":%q,"engine":%q,"auditor":%q,"stampUgnot":%d,"timestamp":%d}\`,
+		r.ID, r.Revision, r.TargetRealm, r.AuditHash, r.ReportHash, r.ReportSig, r.Attestation,
+		r.Score, r.Badge, r.Summary, r.Engine, r.Auditor.String(), r.StampUgnot, r.Timestamp,
+	)
 }
 
 func Render(path string) string {
@@ -397,8 +506,9 @@ func Render(path string) string {
 		out := md.H1("GnoForge Security Attestation")
 		out += md.Paragraph("_Notice: Self-attested IDE/AI digest signed by auditor wallet — verify source hash independently._")
 		out += md.BulletItem("Target Realm: " + md.Bold(r.TargetRealm))
-		out += md.BulletItem(ufmt.Sprintf("Latest Score: %s (\`%s\`) — Revision #%d", md.Bold(ufmt.Sprintf("%d/100", r.Score)), r.Badge, r.Revision))
-		out += md.BulletItem("SHA-256 Digest: \`" + r.AuditHash + "\`")
+		out += md.BulletItem(ufmt.Sprintf("Latest Score: %s (\`%s\` · \`%s\`) — Revision #%d", md.Bold(ufmt.Sprintf("%d/100", r.Score)), r.Badge, r.Attestation, r.Revision))
+		out += md.BulletItem("Source SHA-256: \`" + r.AuditHash + "\`")
+		out += md.BulletItem("Report SHA-256: \`" + r.ReportHash + "\`")
 		out += md.BulletItem("Analyzer Engine: \`" + r.Engine + "\`")
 		out += md.BulletItem("Auditor: \`" + r.Auditor.String() + "\`")
 		out += md.BulletItem(ufmt.Sprintf("Protocol Stamp: %d ugnot", r.StampUgnot))
@@ -406,9 +516,16 @@ func Render(path string) string {
 		return out
 	}
 
+	pageNum := 1
+	if strings.HasPrefix(clean, "history/") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(clean, "history/")); err == nil && n > 1 {
+			pageNum = n
+		}
+	}
+
 	out := md.H1("GnoForge AI — On-Chain Token Factory & Audit Registry")
 	out += md.Paragraph(ufmt.Sprintf("Launched Tokens: **%d** | Historical Audit Records: **%d**", len(tokenOrder), len(auditHistory)))
-	out += md.Paragraph("_Note: Audit attestations represent self-attested SHA-256 digests signed by the auditing wallet._")
+	out += md.Paragraph("_Note: Badges (SELF_ATTESTED_PASS / REVIEW_RECOMMENDED / HIGH_RISK) are derived strictly on-chain from score._")
 
 	out += md.H2("Launched GRC20 Tokens")
 	if len(tokenOrder) == 0 {
@@ -418,32 +535,40 @@ func Render(path string) string {
 			sym := tokenOrder[i]
 			inst := mustGetToken(sym)
 			out += md.BulletItem(ufmt.Sprintf(
-				"**%s ($%s)** — Supply: \`%d\` | Faucet: \`%d\` (cooldown \`%ds\`) | Claims: \`%d\` | Creator: \`%s\`",
+				"**%s ($%s)** — Supply: \`%d\` | Faucet: \`%d\` (cooldown \`%ds\`, cap \`%d/%d\`) | Claims: \`%d\` | Creator: \`%s\`",
 				inst.token.GetName(),
 				inst.token.GetSymbol(),
 				inst.token.ReadonlyTeller().TotalSupply(),
 				inst.faucet,
 				inst.faucetCooldown,
+				inst.faucetMinted,
+				inst.faucetCap,
 				inst.faucetHits,
 				inst.creator.String(),
 			))
 		}
 	}
 
-	out += md.H2("Verified Security Audit Attestations (Append-Only)")
+	pageSize := 25
+	offset := (pageNum - 1) * pageSize
+	out += md.H2(ufmt.Sprintf("Security Audit Attestations (Page %d · Append-Only)", pageNum))
 	if len(auditHistory) == 0 {
 		out += md.Paragraph("_No on-chain audits stamped yet._")
+	} else if offset >= len(auditHistory) {
+		out += md.Paragraph("_End of audit history._")
 	} else {
-		for i := len(auditHistory) - 1; i >= 0; i-- {
+		emitted := 0
+		for i := len(auditHistory) - 1 - offset; i >= 0 && emitted < pageSize; i-- {
 			v := auditRecords.Get(auditHistory[i])
 			if v == nil {
 				continue
 			}
 			r := v.(*AuditRecord)
 			out += md.BulletItem(ufmt.Sprintf(
-				"**#%d %s** (Rev %d) — **%d/100** (\`%s\`) | SHA-256: \`%s\` | Engine: \`%s\` | Auditor: \`%s\`",
-				r.ID, r.TargetRealm, r.Revision, r.Score, r.Badge, r.AuditHash, r.Engine, r.Auditor.String(),
+				"**#%d %s** (Rev %d) — **%d/100** (\`%s\` · \`%s\`) | Src: \`%s\` | Engine: \`%s\` | Auditor: \`%s\`",
+				r.ID, r.TargetRealm, r.Revision, r.Score, r.Badge, r.Attestation, r.AuditHash, r.Engine, r.Auditor.String(),
 			))
+			emitted++
 		}
 	}
 
@@ -677,6 +802,14 @@ func TestLaunchTokenFaucetCooldownAndTransfer(cur realm, t *testing.T) {
 	expectPanic(t, func() {
 		FaucetClaim(cross(cur), "LKRX")
 	})
+
+	testing.SetOriginCaller(alice)
+	SetFaucetCap(cross(cur), "LKRX", 500)
+	charlie := testutils.TestAddress("charlie")
+	testing.SetOriginCaller(charlie)
+	expectPanic(t, func() {
+		FaucetClaim(cross(cur), "LKRX")
+	})
 }
 
 func TestPublishAuditHistoryAndValidation(cur realm, t *testing.T) {
@@ -685,13 +818,14 @@ func TestPublishAuditHistoryAndValidation(cur realm, t *testing.T) {
 
 	h1 := "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	h2 := "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	rpt2 := "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
-	PublishAudit(cross(cur), "gno.land/r/demo/defi/grc20factory", h1, 72, "REVIEW_RECOMMENDED", "Initial check.")
-	PublishAuditWithEngine(cross(cur), "gno.land/r/demo/defi/grc20factory", h2, 94, "VERIFIED_SECURE", "Verified.", "gemini-2.5-flash")
+	PublishAudit(cross(cur), "gno.land/r/demo/defi/grc20factory", h1, 50, "VERIFIED_SECURE", "Low score ignores spoofed badge.")
+	PublishAuditAttested(cross(cur), "gno.land/r/demo/defi/grc20factory", h2, rpt2, 94, "Self-attested pass.", "gemini-2.5-flash", "hmac-sha256:sig")
 
 	uassert.Equal(t, 2, TotalAudits())
-	uassert.True(t, strings.Contains(GetRegistryJSON(), h1))
-	uassert.True(t, strings.Contains(GetRegistryJSON(), h2))
+	uassert.True(t, strings.Contains(GetAuditSummary("gno.land/r/demo/defi/grc20factory"), "SELF_ATTESTED_PASS"))
+	uassert.True(t, strings.Contains(GetAuditHistoryPage("gno.land/r/demo/defi/grc20factory", 0, 1), h2))
 }
 `,
   },

@@ -187,6 +187,9 @@ export interface OnChainWalletAudit {
   revision?: number;
   targetRealm: string;
   auditHash: string;
+  reportHash?: string;
+  reportSig?: string;
+  attestation?: string;
   score: number;
   badge: string;
   summary: string;
@@ -398,6 +401,9 @@ interface RawRegistryPayload {
     revision?: number;
     targetRealm?: string;
     auditHash?: string;
+    reportHash?: string;
+    reportSig?: string;
+    attestation?: string;
     score?: number;
     badge?: string;
     summary?: string;
@@ -452,8 +458,11 @@ export async function syncOnChainPortfolio(
           revision: a.revision ? Number(a.revision) : undefined,
           targetRealm: a.targetRealm,
           auditHash: a.auditHash || "",
+          reportHash: a.reportHash,
+          reportSig: a.reportSig,
+          attestation: a.attestation,
           score: Number(a.score) || 0,
-          badge: a.badge || "VERIFIED",
+          badge: a.badge || "SELF_ATTESTED_PASS",
           summary: a.summary || "",
           engine: a.engine,
           auditor: a.auditor || cleanAddr,
