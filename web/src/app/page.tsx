@@ -48,7 +48,7 @@ import {
 import {
   AI_CREDIT_COSTS,
   DEFAULT_FREE_CREDITS,
-  GNOFORGE_TREASURY_ADDRESS,
+  REALMFORGE_TREASURY_ADDRESS,
   PLAN_TIERS,
   deriveChatTitle,
   loadWalletVault,
@@ -73,7 +73,7 @@ function nowTime(): string {
   return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export default function GnoForgeIdePage() {
+export default function RealmForgeIdePage() {
   // Layout visibility state
   const [activeTab, setActiveTab] = React.useState<RailTab>("files");
   const [showLeft, setShowLeft] = React.useState(true);
@@ -91,14 +91,14 @@ export default function GnoForgeIdePage() {
   const [files, setFiles] = React.useState<WorkspaceFile[]>(INITIAL_WORKSPACE_FILES);
   const [customFolders, setCustomFolders] = React.useState<string[]>([
     "realms",
-    "realms/gnoforge",
+    "realms/realmforge",
     "realms/escrow",
     "realms/voting",
     "tokens",
     "tests",
   ]);
-  const [openTabIds, setOpenTabIds] = React.useState<string[]>(["gnoforge-realm", "lanka-coin"]);
-  const [activeFileId, setActiveFileId] = React.useState<string>("gnoforge-realm");
+  const [openTabIds, setOpenTabIds] = React.useState<string[]>(["realmforge-realm", "lanka-coin"]);
+  const [activeFileId, setActiveFileId] = React.useState<string>("realmforge-realm");
 
   // Terminal logs & vm/qrender viewer
   const [logs, setLogs] = React.useState<TerminalEntry[]>([
@@ -106,7 +106,7 @@ export default function GnoForgeIdePage() {
       id: "boot-1",
       time: nowTime(),
       level: "info",
-      message: "GnoForge AI Remix IDE initialized for Gno.land Onyx-1 Testnet (v0.9).",
+      message: "RealmForge AI Remix IDE initialized for Gno.land Onyx-1 Testnet (v0.9 · Independent Community Tool).",
     },
   ]);
   const [renderedTitle, setRenderedTitle] = React.useState(DEFAULT_FACTORY_REALM);
@@ -208,20 +208,21 @@ export default function GnoForgeIdePage() {
   // Hydrate anonymous drafts from localStorage and fetch Onyx-1 status + live grc20factory
   React.useEffect(() => {
     try {
-      const saved = localStorage.getItem("gnoforge_workspace_v2");
+      const saved = localStorage.getItem("realmforge_workspace_v2");
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) setFiles(parsed);
       }
-      const savedFolders = localStorage.getItem("gnoforge_folders_v1");
+      const savedFolders = localStorage.getItem("realmforge_folders_v1");
       if (savedFolders) {
         const parsedDirs = JSON.parse(savedFolders);
         if (Array.isArray(parsedDirs)) setCustomFolders(parsedDirs);
       }
-      const savedReg = localStorage.getItem("gnoforge_registry_realm");
+      const savedReg = localStorage.getItem("realmforge_registry_realm");
       if (savedReg && savedReg.trim()) setRegistryRealm(savedReg.trim());
 
-      const savedLayout = localStorage.getItem("gnoforge_layout_v1");
+      const savedLayout =
+        localStorage.getItem("realmforge_layout_v1") || localStorage.getItem("gnoforge_layout_v1");
       if (savedLayout) {
         const parsedLayout = JSON.parse(savedLayout) as Partial<{
           leftWidth: number;
@@ -239,8 +240,10 @@ export default function GnoForgeIdePage() {
         }
       }
 
-      if (!localStorage.getItem("gnoforge_last_wallet")) {
-        const savedGuestChats = localStorage.getItem("gnoforge_guest_chats_v1");
+      if (!localStorage.getItem("realmforge_last_wallet") && !localStorage.getItem("gnoforge_last_wallet")) {
+        const savedGuestChats =
+          localStorage.getItem("realmforge_guest_chats_v1") ||
+          localStorage.getItem("gnoforge_guest_chats_v1");
         if (savedGuestChats) {
           const parsedChats = JSON.parse(savedGuestChats) as Partial<{
             chatSessions: AiChatSession[];
@@ -275,7 +278,7 @@ export default function GnoForgeIdePage() {
       })
       .catch(() => {});
 
-    const targetReg = localStorage.getItem("gnoforge_registry_realm") || DEFAULT_REGISTRY_REALM;
+    const targetReg = localStorage.getItem("realmforge_registry_realm") || DEFAULT_REGISTRY_REALM;
     inspectGnoRealm(targetReg)
       .then((insp) => {
         if (insp.files?.length > 0) setCoreRealmDeployed(true);
@@ -306,10 +309,10 @@ export default function GnoForgeIdePage() {
       return;
     }
     try {
-      localStorage.setItem("gnoforge_workspace_v2", JSON.stringify(files));
-      localStorage.setItem("gnoforge_folders_v1", JSON.stringify(customFolders));
+      localStorage.setItem("realmforge_workspace_v2", JSON.stringify(files));
+      localStorage.setItem("realmforge_folders_v1", JSON.stringify(customFolders));
       localStorage.setItem(
-        "gnoforge_guest_chats_v1",
+        "realmforge_guest_chats_v1",
         JSON.stringify({ chatSessions: chatSessions.slice(0, 30), activeChatId })
       );
     } catch {
@@ -335,7 +338,7 @@ export default function GnoForgeIdePage() {
   React.useEffect(() => {
     try {
       localStorage.setItem(
-        "gnoforge_layout_v1",
+        "realmforge_layout_v1",
         JSON.stringify({ leftWidth, rightWidth, bottomHeight })
       );
     } catch {
@@ -434,7 +437,7 @@ export default function GnoForgeIdePage() {
         ? `module = "gno.land/r/${walletAddress || "g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp"}/${cleanFolder.split("/").pop() || "custom"}"\ngno = "0.9"\n`
         : lang === "markdown"
         ? `# ${fileName}\n\nDocument your Gno.land contract notes here.\n`
-        : `package ${pkg}\n\nimport (\n\t"gno.land/p/nt/ufmt/v0"\n)\n\nfunc Greet(cur realm, name string) string {\n\tcaller := cur.Previous().Address()\n\treturn ufmt.Sprintf("Hello %s from %s!", name, caller.String())\n}\n\nfunc Render(path string) string {\n\treturn "# ${pkg} Realm\\nDeployed via GnoForge AI."\n}\n`;
+        : `package ${pkg}\n\nimport (\n\t"gno.land/p/nt/ufmt/v0"\n)\n\nfunc Greet(cur realm, name string) string {\n\tcaller := cur.Previous().Address()\n\treturn ufmt.Sprintf("Hello %s from %s!", name, caller.String())\n}\n\nfunc Render(path string) string {\n\treturn "# ${pkg} Realm\\nDeployed via RealmForge AI."\n}\n`;
 
     const newFile: WorkspaceFile = {
       id: newId,
@@ -510,10 +513,10 @@ export default function GnoForgeIdePage() {
 
   const handleResetWorkspace = () => {
     setFiles(INITIAL_WORKSPACE_FILES);
-    setCustomFolders(["realms", "realms/gnoforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
-    setOpenTabIds(["gnoforge-realm", "lanka-coin"]);
-    setActiveFileId("gnoforge-realm");
-    appendLog("info", "Reset workspace to default GnoForge structure.");
+    setCustomFolders(["realms", "realms/realmforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
+    setOpenTabIds(["realmforge-realm", "lanka-coin"]);
+    setActiveFileId("realmforge-realm");
+    appendLog("info", "Reset workspace to default RealmForge structure.");
   };
 
   const handleDownloadActiveFile = () => {
@@ -606,7 +609,7 @@ export default function GnoForgeIdePage() {
         const bal = await fetchGnoBalance(addr);
         setWalletGnot(bal.gnotFormatted);
         try {
-          localStorage.setItem("gnoforge_last_wallet_gnot", bal.gnotFormatted);
+          localStorage.setItem("realmforge_last_wallet_gnot", bal.gnotFormatted);
         } catch {
           // ignore storage errors
         }
@@ -623,13 +626,13 @@ export default function GnoForgeIdePage() {
   const activateWalletSession = React.useCallback(
     async (addr: string, localBal: string) => {
       try {
-        localStorage.setItem("gnoforge_last_wallet", addr);
+        localStorage.setItem("realmforge_last_wallet", addr);
       } catch {
         // ignore storage errors
       }
 
       const existingVault = loadWalletVault(addr);
-      const personalCore = `gno.land/r/${addr}/gnoforge`;
+      const personalCore = `gno.land/r/${addr}/realmforge`;
       if (existingVault) {
         loadedWalletRef.current = addr;
         applyVaultState({
@@ -684,7 +687,7 @@ export default function GnoForgeIdePage() {
       setWalletAddress(addr);
       setWalletGnot(localBal);
       try {
-        localStorage.setItem("gnoforge_last_wallet_gnot", localBal);
+        localStorage.setItem("realmforge_last_wallet_gnot", localBal);
       } catch {
         // ignore storage errors
       }
@@ -716,8 +719,14 @@ export default function GnoForgeIdePage() {
     let lastAddr = "";
     let cachedBal = "0.00";
     try {
-      lastAddr = localStorage.getItem("gnoforge_last_wallet") || "";
-      cachedBal = localStorage.getItem("gnoforge_last_wallet_gnot") || "0.00";
+      lastAddr =
+        localStorage.getItem("realmforge_last_wallet") ||
+        localStorage.getItem("gnoforge_last_wallet") ||
+        "";
+      cachedBal =
+        localStorage.getItem("realmforge_last_wallet_gnot") ||
+        localStorage.getItem("gnoforge_last_wallet_gnot") ||
+        "0.00";
     } catch {
       lastAddr = "";
     }
@@ -752,7 +761,7 @@ export default function GnoForgeIdePage() {
 
   const handleConnectWallet = async () => {
     if (!isAdenaInstalled()) {
-      appendLog("warn", "Adena Wallet extension not found in this browser. Opening https://adena.app (or open GnoForge in Chrome if Adena is installed there).");
+      appendLog("warn", "Adena Wallet extension not found in this browser. Opening https://adena.app (or open RealmForge in Chrome if Adena is installed there).");
       window.open("https://adena.app", "_blank");
       return;
     }
@@ -775,6 +784,8 @@ export default function GnoForgeIdePage() {
     }
     loadedWalletRef.current = null;
     try {
+      localStorage.removeItem("realmforge_last_wallet");
+      localStorage.removeItem("realmforge_last_wallet_gnot");
       localStorage.removeItem("gnoforge_last_wallet");
       localStorage.removeItem("gnoforge_last_wallet_gnot");
     } catch {
@@ -792,9 +803,9 @@ export default function GnoForgeIdePage() {
     setCreditBudget(DEFAULT_FREE_CREDITS);
     setCreditHistory([]);
     setFiles(INITIAL_WORKSPACE_FILES);
-    setCustomFolders(["realms", "realms/gnoforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
-    setOpenTabIds(["gnoforge-realm", "lanka-coin"]);
-    setActiveFileId("gnoforge-realm");
+    setCustomFolders(["realms", "realms/realmforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
+    setOpenTabIds(["realmforge-realm", "lanka-coin"]);
+    setActiveFileId("realmforge-realm");
     appendLog("info", "Disconnected Adena Wallet & locked per-wallet Vault.");
   };
 
@@ -805,7 +816,7 @@ export default function GnoForgeIdePage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `gnoforge-vault-${walletAddress.slice(0, 8)}.json`;
+    a.download = `realmforge-vault-${walletAddress.slice(0, 8)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     appendLog("success", `Exported portable Wallet Vault backup (${activities.length} tx logs, ${messages.length} AI messages).`);
@@ -939,7 +950,7 @@ export default function GnoForgeIdePage() {
     if (creditStateRef.current.remaining < cost) {
       appendLog(
         "warn",
-        `Insufficient GnoForge credits (${creditStateRef.current.remaining.toLocaleString()} left, need ${cost}). Open Account / Plan & Credits to boost!`
+        `Insufficient RealmForge credits (${creditStateRef.current.remaining.toLocaleString()} left, need ${cost}). Open Account / Plan & Credits to boost!`
       );
       openPlanModal("plans");
       return false;
@@ -965,13 +976,13 @@ export default function GnoForgeIdePage() {
     setShowLeft(true);
     const report = await runStaticGnoAudit(activeFile.content, activeFile.name);
     setStaticAudit(report);
-    appendLog("info", `Running GnoAI deep security & determinism audit on ${activeFile.name}...`);
+    appendLog("info", `Running RealmAI deep security & determinism audit on ${activeFile.name}...`);
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(walletAddress ? { "x-gnoforge-wallet": walletAddress } : {}),
+          ...(walletAddress ? { "x-realmforge-wallet": walletAddress } : {}),
         },
         body: JSON.stringify({
           mode: "audit",
@@ -1055,14 +1066,14 @@ export default function GnoForgeIdePage() {
     setUpgradingPlan(true);
     appendLog(
       "info",
-      `Sending ${meta.gnotCost} GNOT to Owner Treasury (${GNOFORGE_TREASURY_ADDRESS.slice(0, 8)}…${GNOFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
+      `Sending ${meta.gnotCost} GNOT to Owner Treasury (${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
     );
     try {
       const { txHash } = await sendUgnotTransfer({
         fromAddress: addr,
-        toAddress: GNOFORGE_TREASURY_ADDRESS,
+        toAddress: REALMFORGE_TREASURY_ADDRESS,
         amountUgnot: meta.ugnotCost,
-        memo: `GnoForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
+        memo: `RealmForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
       });
       const verifyRes = await fetch("/api/credits/verify", {
         method: "POST",
@@ -1088,7 +1099,7 @@ export default function GnoForgeIdePage() {
       await finalizeWalletTx(addr, {
         kind: "plan",
         title: `Upgraded to ${meta.name} Pass (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
-        subtitle: `Sent ${meta.gnotCost} GNOT → Treasury ${GNOFORGE_TREASURY_ADDRESS.slice(0, 8)}…${GNOFORGE_TREASURY_ADDRESS.slice(-5)}`,
+        subtitle: `Sent ${meta.gnotCost} GNOT → Treasury ${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}`,
         txHash,
       });
       appendLog("tx", `${meta.name} Pass activated on Onyx-1! TxHash: ${txHash}`, txHash);
@@ -1140,7 +1151,7 @@ export default function GnoForgeIdePage() {
         subtitle: "Instant Testnet Boost saved in Wallet Vault",
       });
     }
-    appendLog("success", `Activated ${meta.name} Pass (+${meta.credits.toLocaleString()} GnoAI Credits)!`);
+    appendLog("success", `Activated ${meta.name} Pass (+${meta.credits.toLocaleString()} RealmAI Credits)!`);
     setUpgradeReceipt({
       tierId,
       tierName: meta.name,
@@ -1165,12 +1176,12 @@ export default function GnoForgeIdePage() {
     const badge = deriveSelfAttestedBadge(score);
     const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
     const targetPath = activeFile.pkgPath || `gno.land/r/${addr}/${activeFile.name.replace(/\.gno$/, "")}`;
-    const targetRegistry = registryRealm.trim() || `gno.land/r/${addr}/gnoforge`;
+    const targetRegistry = registryRealm.trim() || `gno.land/r/${addr}/realmforge`;
     const reportHash =
       aiAuditResult?.reportHash && isValidSha256Digest(aiAuditResult.reportHash)
         ? aiAuditResult.reportHash
         : "";
-    const engineLabel = aiAuditResult ? "gemini-2.5-flash+static-v3" : "gnoforge-static-v3";
+    const engineLabel = aiAuditResult ? "gemini-2.5-flash+static-v3" : "realmforge-static-v3";
 
     setBusyAction("stamp-audit");
     appendLog("info", `Requesting Adena signature to publish SHA-256 Audit Certificate to ${targetRegistry}...`);
@@ -1201,7 +1212,7 @@ export default function GnoForgeIdePage() {
             ]
           : [targetPath, report.sha256, String(score), badge, summary],
         sendUgnot: stampUgnot,
-        memo: `GnoForge Audit Stamp (${badge}): ${score}/100`,
+        memo: `RealmForge Audit Stamp (${badge}): ${score}/100`,
       });
       appendLog("tx", `On-Chain Audit Certificate published! TxHash: ${txHash}`, txHash);
       const md = await fetchGnoRender(targetRegistry);
@@ -1272,7 +1283,7 @@ export default function GnoForgeIdePage() {
           String(opts.supply),
           String(opts.faucet),
         ],
-        memo: `Launch GRC20 Token ${cleanSym} via GnoForge`,
+        memo: `Launch GRC20 Token ${cleanSym} via RealmForge`,
       });
       recordCreditEvent(
         "token_launch",
@@ -1367,7 +1378,7 @@ export default function GnoForgeIdePage() {
           { name: "gnomod.toml", body: `module = "${pkgPath}"\ngno = "0.9"\n` },
           { name: `${slug}.gno`, body: source },
         ],
-        memo: `Deploy standalone GRC20 ${cleanSym} via GnoForge`,
+        memo: `Deploy standalone GRC20 ${cleanSym} via RealmForge`,
       });
       recordCreditEvent(
         "token_launch",
@@ -1413,7 +1424,7 @@ export default function GnoForgeIdePage() {
         pkgPath: DEFAULT_FACTORY_REALM,
         func: "Faucet",
         args: [cleanSym],
-        memo: `Claim $${cleanSym} faucet via GnoForge`,
+        memo: `Claim $${cleanSym} faucet via RealmForge`,
       });
       appendLog("tx", `Claimed $${cleanSym} tokens! TxHash: ${txHash}`, txHash);
       const md = await fetchGnoRender(DEFAULT_FACTORY_REALM);
@@ -1475,7 +1486,7 @@ export default function GnoForgeIdePage() {
           { name: activeFile.name, body: prepared.body },
           { name: "gnomod.toml", body: `module = "${cleanPath}"\ngno = "0.9"\n` },
         ],
-        memo: `Deploy ${activeFile.name} from GnoForge IDE`,
+        memo: `Deploy ${activeFile.name} from RealmForge IDE`,
       });
       recordCreditEvent(
         "deploy",
@@ -1516,40 +1527,40 @@ export default function GnoForgeIdePage() {
     }
   };
 
-  const handleDeployCoreGnoForge = async (suffix = "") => {
+  const handleDeployCoreRealmForge = async (suffix = "") => {
     if (!hasEnoughCredits("deploy")) return;
     const addr = await requireWalletOrConnect();
     if (!addr) return;
-    const coreFile = files.find((f) => f.id === "gnoforge-realm") || INITIAL_WORKSPACE_FILES[0];
-    const pkgPath = `gno.land/r/${addr}/gnoforge${suffix}`;
-    const prepared = preparePackageForPath(coreFile.content, pkgPath, `gnoforge${suffix}`);
+    const coreFile = files.find((f) => f.id === "realmforge-realm") || INITIAL_WORKSPACE_FILES[0];
+    const pkgPath = `gno.land/r/${addr}/realmforge${suffix}`;
+    const prepared = preparePackageForPath(coreFile.content, pkgPath, `realmforge${suffix}`);
     setBusyAction("deploy-core");
-    appendLog("info", `Deploying Core GnoForge Token & Audit Registry to ${pkgPath}...`);
+    appendLog("info", `Deploying Core RealmForge Token & Audit Registry to ${pkgPath}...`);
     try {
       const { txHash } = await deployGnoPackage({
         creator: addr,
         pkgName: prepared.pkgName,
         pkgPath,
         files: [
-          { name: "gnoforge.gno", body: prepared.body },
+          { name: "realmforge.gno", body: prepared.body },
           { name: "gnomod.toml", body: `module = "${pkgPath}"\ngno = "0.9"\n` },
         ],
-        memo: "Deploy GnoForge Core Registry on Onyx-1",
+        memo: "Deploy RealmForge Core Registry on Onyx-1",
       });
       recordCreditEvent(
         "deploy",
         `Core Registry (${prepared.pkgName})`,
         -AI_CREDIT_COSTS.deploy,
         0,
-        "gnoforge.gno"
+        "realmforge.gno"
       );
       setRegistryRealm(pkgPath);
       setCoreRealmDeployed(true);
-      localStorage.setItem("gnoforge_registry_realm", pkgPath);
+      localStorage.setItem("realmforge_registry_realm", pkgPath);
       setInspectPath(pkgPath);
       appendLog(
         "tx",
-        `GnoForge Core Registry LIVE at ${pkgPath} (-${AI_CREDIT_COSTS.deploy} credits)! TxHash: ${txHash}`,
+        `RealmForge Core Registry LIVE at ${pkgPath} (-${AI_CREDIT_COSTS.deploy} credits)! TxHash: ${txHash}`,
         txHash
       );
       await finalizeWalletTx(
@@ -1701,7 +1712,7 @@ export default function GnoForgeIdePage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(walletAddress ? { "x-gnoforge-wallet": walletAddress } : {}),
+          ...(walletAddress ? { "x-realmforge-wallet": walletAddress } : {}),
         },
         body: JSON.stringify({
           mode,
@@ -1891,7 +1902,7 @@ export default function GnoForgeIdePage() {
               {resizingPanel === "left"
                 ? `Sidebar: ${leftWidth}px`
                 : resizingPanel === "right"
-                ? `GnoAI Panel: ${rightWidth}px`
+                ? `RealmAI Panel: ${rightWidth}px`
                 : `Terminal Height: ${bottomHeight}px`}
             </div>
           </div>
@@ -1948,7 +1959,7 @@ export default function GnoForgeIdePage() {
               onStampAuditOnChain={handleStampAuditOnChain}
               coreRealmDeployed={coreRealmDeployed}
               onDeployCurrentRealm={handleDeployCurrentRealm}
-              onDeployCoreGnoForge={handleDeployCoreGnoForge}
+              onDeployCoreRealmForge={handleDeployCoreRealmForge}
               onInvokeFunc={handleInvokeFunc}
               busyAction={busyAction}
               onClearBusy={() => setBusyAction(null)}
@@ -2035,7 +2046,7 @@ export default function GnoForgeIdePage() {
             <div
               role="separator"
               aria-orientation="vertical"
-              title="Drag to resize GnoAI Panel (double-click to reset)"
+              title="Drag to resize RealmAI Panel (double-click to reset)"
               onMouseDown={(e) => startPanelResize("right", e)}
               onDoubleClick={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
               className={`w-1.5 -mr-[3px] z-20 shrink-0 cursor-col-resize transition-colors ${
@@ -2045,7 +2056,7 @@ export default function GnoForgeIdePage() {
               }`}
             />
             <AiAssistantPanel
-              activeFileName={activeFile?.name || "gnoforge.gno"}
+              activeFileName={activeFile?.name || "realmforge.gno"}
               activeCode={activeFile?.content || ""}
               messages={messages}
               chatSessions={chatSessions}
@@ -2078,7 +2089,7 @@ export default function GnoForgeIdePage() {
           </span>
           <span className="hidden sm:inline text-slate-600">|</span>
           <span className="hidden sm:inline font-mono text-slate-400 truncate">
-            GnoVM v0.9 · 100% On-Chain State (Zero Web2 DB)
+            GnoVM v0.9 · Independent Community Tool (Zero Web2 DB)
           </span>
         </div>
 
@@ -2099,7 +2110,7 @@ export default function GnoForgeIdePage() {
             onClick={() => setShowRight((p) => !p)}
             className="text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
           >
-            GnoAI Copilot [{showRight ? "Enabled" : "Minimized"}]
+            RealmAI Copilot [{showRight ? "Enabled" : "Minimized"}]
           </button>
         </div>
       </footer>

@@ -14,7 +14,7 @@ import {
   extractBankMsgSendsFromTxBytes,
   signAuditReportProvenance,
 } from "../src/lib/server-guard";
-import { GNOFORGE_TREASURY_ADDRESS } from "../src/lib/wallet-vault";
+import { REALMFORGE_TREASURY_ADDRESS } from "../src/lib/wallet-vault";
 
 function encodeVarint(n: number): number[] {
   const bytes: number[] = [];
@@ -54,7 +54,7 @@ test("Issue #07: pure TS FIPS 180-4 SHA-256 matches Node crypto across vectors",
     "",
     "abc",
     "The quick brown fox jumps over the lazy dog",
-    "package gnoforge\nfunc Render(path string) string { return \"ok\" }\n",
+    "package realmforge\nfunc Render(path string) string { return \"ok\" }\n",
   ]) {
     const expected = `sha256:${crypto.createHash("sha256").update(sample, "utf8").digest("hex")}`;
     assert.equal(sha256SyncHex(sample), expected);
@@ -120,10 +120,10 @@ function resolveRepoFile(relPath: string): string {
   return hit;
 }
 
-test("Issue #03 & Core Contract: gnoforge.gno passes strict static audit with SELF_ATTESTED_PASS", async () => {
-  const realmPath = resolveRepoFile("realms/gnoforge/gnoforge.gno");
+test("Issue #03 & Core Contract: realmforge.gno passes strict static audit with SELF_ATTESTED_PASS", async () => {
+  const realmPath = resolveRepoFile("realms/realmforge/realmforge.gno");
   const src = fs.readFileSync(realmPath, "utf8");
-  const report = await runStaticGnoAudit(src, "gnoforge.gno");
+  const report = await runStaticGnoAudit(src, "realmforge.gno");
 
   assert.equal(
     report.findings.some((f) => f.severity === "critical"),
@@ -147,7 +147,7 @@ test("Issue #06: protobuf MsgSend decoder blocks memo spoofing and verifies stru
     encodeLengthField(1, enc("/vm.m_call")),
     encodeLengthField(2, vmCallValue),
   ]);
-  const fakeMemo = `Fake /bank.MsgSend ${attacker} ${GNOFORGE_TREASURY_ADDRESS} 250000ugnot`;
+  const fakeMemo = `Fake /bank.MsgSend ${attacker} ${REALMFORGE_TREASURY_ADDRESS} 250000ugnot`;
   const spoofTxBytes = concatBytes([
     encodeLengthField(1, vmCallAny),
     encodeLengthField(4, enc(fakeMemo)),
@@ -159,7 +159,7 @@ test("Issue #06: protobuf MsgSend decoder blocks memo spoofing and verifies stru
   // 2. Authentic TM2 /bank.MsgSend protobuf TX
   const msgSendValue = concatBytes([
     encodeLengthField(1, enc(attacker)),
-    encodeLengthField(2, enc(GNOFORGE_TREASURY_ADDRESS)),
+    encodeLengthField(2, enc(REALMFORGE_TREASURY_ADDRESS)),
     encodeLengthField(3, enc("250000ugnot")),
   ]);
   const msgSendAny = concatBytes([
@@ -168,13 +168,13 @@ test("Issue #06: protobuf MsgSend decoder blocks memo spoofing and verifies stru
   ]);
   const realTxBytes = concatBytes([
     encodeLengthField(1, msgSendAny),
-    encodeLengthField(4, enc("GnoForge Pro Upgrade")),
+    encodeLengthField(4, enc("RealmForge Pro Upgrade")),
   ]);
 
   const decoded = extractBankMsgSendsFromTxBytes(realTxBytes);
   assert.equal(decoded.length, 1);
   assert.equal(decoded[0].fromAddress, attacker);
-  assert.equal(decoded[0].toAddress, GNOFORGE_TREASURY_ADDRESS);
+  assert.equal(decoded[0].toAddress, REALMFORGE_TREASURY_ADDRESS);
   assert.equal(decoded[0].ugnotAmount, 250_000);
 });
 

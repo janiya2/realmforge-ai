@@ -169,7 +169,7 @@ export default function BottomTerminal({
           {subTab === "logs" ? (
             logs.length === 0 ? (
               <div className="text-slate-500">
-                GnoForge Onyx-1 runtime ready. Connect Adena Wallet or click Check .gno to inspect logs.
+                RealmForge Onyx-1 runtime ready. Connect Adena Wallet or click Check .gno to inspect logs.
               </div>
             ) : (
               <div className="space-y-1.5">

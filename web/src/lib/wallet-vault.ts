@@ -21,7 +21,8 @@ export interface PlanTierMeta {
   estimate: string;
 }
 
-export const GNOFORGE_TREASURY_ADDRESS =
+export const REALMFORGE_TREASURY_ADDRESS =
+  process.env.NEXT_PUBLIC_REALMFORGE_TREASURY_ADDRESS ||
   process.env.NEXT_PUBLIC_GNOFORGE_TREASURY_ADDRESS ||
   "g19k7j3ukvsmu3jm8wqre6xm5z3ewdzef6pz7pgh";
 export const DEFAULT_FREE_CREDITS = 10_000;
@@ -145,7 +146,7 @@ export interface AiChatSession {
 
 export function deriveChatTitle(messages: ChatMessage[], fallbackFile?: string): string {
   const firstUser = messages.find((m) => m.role === "user")?.text.trim();
-  if (!firstUser) return fallbackFile ? `GnoAI · ${fallbackFile}` : "New GnoAI Chat";
+  if (!firstUser) return fallbackFile ? `RealmAI · ${fallbackFile}` : "New RealmAI Chat";
   const singleLine = firstUser.replace(/\s+/g, " ");
   return singleLine.length > 44 ? `${singleLine.slice(0, 44)}…` : singleLine;
 }
@@ -207,7 +208,8 @@ export interface OnChainPortfolio {
   syncedAt: number;
 }
 
-const VAULT_STORAGE_PREFIX = "gnoforge_wallet_vault_v1:";
+const VAULT_STORAGE_PREFIX = "realmforge_wallet_vault_v1:";
+const LEGACY_VAULT_STORAGE_PREFIX = "gnoforge_wallet_vault_v1:";
 
 export function getWalletVaultKey(address: string): string {
   return `${VAULT_STORAGE_PREFIX}${address.trim().toLowerCase()}`;
@@ -314,7 +316,9 @@ function normalizeVaultPayload(parsed: Partial<WalletVaultData>, targetWallet: s
 export function loadWalletVault(walletAddress: string): WalletVaultData | null {
   if (typeof window === "undefined" || !walletAddress.trim()) return null;
   try {
-    const raw = localStorage.getItem(getWalletVaultKey(walletAddress));
+    const raw =
+      localStorage.getItem(getWalletVaultKey(walletAddress)) ||
+      localStorage.getItem(`${LEGACY_VAULT_STORAGE_PREFIX}${walletAddress.trim().toLowerCase()}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<WalletVaultData>;
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.files)) {
@@ -361,7 +365,7 @@ export function clearWalletVault(walletAddress: string): void {
 export function parseImportedWalletVault(jsonText: string, targetWallet: string): WalletVaultData {
   const parsed = JSON.parse(jsonText) as Partial<WalletVaultData>;
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.files)) {
-    throw new Error("Invalid GnoForge Vault JSON file.");
+    throw new Error("Invalid RealmForge Vault JSON file.");
   }
   return {
     ...normalizeVaultPayload(parsed, targetWallet),
@@ -423,6 +427,10 @@ export async function syncOnChainPortfolio(
     new Set(
       [
         DEFAULT_REGISTRY_REALM,
+        "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge",
+        `gno.land/r/${cleanAddr}/realmforge`,
+        `gno.land/r/${cleanAddr}/realmforge_v2`,
+        `gno.land/r/${cleanAddr}/realmforge_v3`,
         `gno.land/r/${cleanAddr}/gnoforge`,
         `gno.land/r/${cleanAddr}/gnoforge_v2`,
         `gno.land/r/${cleanAddr}/gnoforge_v3`,
@@ -435,7 +443,7 @@ export async function syncOnChainPortfolio(
   const audits: OnChainWalletAudit[] = [];
   const discoveredRegistryPaths: string[] = [];
 
-  // 1. Query all candidate GnoForge Token & Audit Registries in parallel
+  // 1. Query all candidate RealmForge (+ legacy) Token & Audit Registries in parallel
   const regResults = await Promise.allSettled(
     candidates.map(async (realmPath) => {
       const raw = await evaluateGnoExpression(realmPath, "GetRegistryJSON()");

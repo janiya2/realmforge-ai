@@ -21,7 +21,12 @@ export async function POST(req: NextRequest) {
       walletAddress?: string;
     };
 
-    const walletAddress = (body.walletAddress || req.headers.get("x-gnoforge-wallet") || "").trim();
+    const walletAddress = (
+      body.walletAddress ||
+      req.headers.get("x-realmforge-wallet") ||
+      req.headers.get("x-gnoforge-wallet") ||
+      ""
+    ).trim();
 
     if (body.mode === "status") {
       const auth = await resolveAuthorizedQuota(req, walletAddress);

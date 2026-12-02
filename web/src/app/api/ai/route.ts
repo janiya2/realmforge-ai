@@ -16,7 +16,7 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const MAX_AUDIT_CHARS = 24_000;
 const MAX_PROMPT_CHARS = 4_000;
 
-const GNO_SYSTEM_PROMPT = `You are GnoAI Assistant inside GnoForge AI — an AI-powered Remix IDE & Custom GRC20 Token Studio for the Gno.land blockchain (Onyx-1 Testnet, GnoVM v0.9).
+const GNO_SYSTEM_PROMPT = `You are RealmAI Assistant inside RealmForge AI — an independent AI-powered Remix IDE & Custom GRC20 Token Studio built for the Gno.land blockchain (Onyx-1 Testnet, GnoVM v0.9).
 
 STRICT MODERN GNO v0.9 SYNTAX RULES (ALWAYS FOLLOW THESE):
 1. Valid stdlib imports ONLY (NEVER invent paths like "std", "chain/coins", or "gno.land/r/gnolang/std/..."):
@@ -82,7 +82,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { mode = "chat", prompt = "", code = "", fileName = "contract.gno" } = body || {};
-    const walletHeader = req.headers.get("x-gnoforge-wallet") || "";
+    const walletHeader =
+      req.headers.get("x-realmforge-wallet") || req.headers.get("x-gnoforge-wallet") || "";
     const clientKey = getClientKey(req, walletHeader);
 
     // 1. Server-side persistent sliding-window rate limiter
@@ -281,7 +282,7 @@ Currently open editor file (${safeFileName}):
 ${analyzedCode}
 \`\`\`
 
-Respond concisely as GnoAI Assistant. If the user asks to write, modify, or fix a smart contract or custom token, return complete valid Gno v0.9 code in a \`\`\`go block ready to apply.`;
+Respond concisely as RealmAI Assistant. If the user asks to write, modify, or fix a smart contract or custom token, return complete valid Gno v0.9 code in a \`\`\`go block ready to apply.`;
 
     const aiText = await callGemini(chatPrompt, false);
     return await buildQuotaResponse(
@@ -291,7 +292,7 @@ Respond concisely as GnoAI Assistant. If the user asks to write, modify, or fix 
         truncated,
         reply:
           aiText ||
-          "GnoAI rate limit or connectivity check triggered. Use the No-Code Token Wizard on the left rail or verify your `.gno` syntax with the Static Audit runner!",
+          "RealmAI rate limit or connectivity check triggered. Use the No-Code Token Wizard on the left rail or verify your `.gno` syntax with the Static Audit runner!",
       },
       Boolean(aiText)
     );

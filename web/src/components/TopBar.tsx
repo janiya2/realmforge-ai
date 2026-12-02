@@ -107,8 +107,8 @@ export default function TopBar({
         <div className="flex items-center gap-2.5">
           <div className="relative w-8 h-8 rounded-xl overflow-hidden border border-cyan-400/40 shadow-[0_0_16px_rgba(34,211,238,0.24)] shrink-0 bg-[#0B101D]">
             <Image
-              src="/gnoforge-logo.png"
-              alt="GnoForge AI"
+              src="/realmforge-logo.png"
+              alt="RealmForge AI"
               width={32}
               height={32}
               className="w-full h-full object-cover"
@@ -118,7 +118,7 @@ export default function TopBar({
           <div className="leading-tight">
             <div className="flex items-center gap-1.5">
               <span className="font-extrabold text-[15px] tracking-tight bg-gradient-to-r from-white via-cyan-100 to-cyan-300 bg-clip-text text-transparent">
-                GnoForge
+                RealmForge
               </span>
               <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
                 AI IDE
@@ -204,7 +204,7 @@ export default function TopBar({
           </button>
           <button
             onClick={onToggleRight}
-            title="Toggle GnoAI Assistant"
+            title="Toggle RealmAI Assistant"
             className={`p-1.5 rounded transition ${
               showRight ? "bg-slate-800 text-emerald-300" : "text-slate-500 hover:text-slate-300"
             }`}
@@ -228,7 +228,7 @@ export default function TopBar({
         <button
           type="button"
           onClick={onOpenPlanModal}
-          title="Account / Plan & GnoAI Credits"
+          title="Account / Plan & RealmAI Credits"
           className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
             planTier === "free"
               ? "bg-slate-800/90 hover:bg-slate-700 text-amber-200 border-amber-500/30"
@@ -294,7 +294,7 @@ export default function TopBar({
             className="px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            GnoAI
+            RealmAI
           </button>
         )}
       </div>

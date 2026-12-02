@@ -123,7 +123,7 @@ interface LeftDrawerProps {
   // Deploy & Call
   coreRealmDeployed: boolean;
   onDeployCurrentRealm: (pkgPath: string, pkgName: string) => Promise<void>;
-  onDeployCoreGnoForge: (suffix?: string) => Promise<void>;
+  onDeployCoreRealmForge: (suffix?: string) => Promise<void>;
   onInvokeFunc: (pkgPath: string, funcName: string, args: string[], sendUgnot: number) => Promise<void>;
   busyAction: string | null;
   onClearBusy: () => void;
@@ -189,7 +189,7 @@ export default function LeftDrawer({
   onStampAuditOnChain,
   coreRealmDeployed,
   onDeployCurrentRealm,
-  onDeployCoreGnoForge,
+  onDeployCoreRealmForge,
   onInvokeFunc,
   busyAction,
   onClearBusy,
@@ -242,7 +242,7 @@ export default function LeftDrawer({
   const [registryUnlocked, setRegistryUnlocked] = React.useState(false);
 
   const canonicalRegistry = walletAddress
-    ? `gno.land/r/${walletAddress}/gnoforge`
+    ? `gno.land/r/${walletAddress}/realmforge`
     : DEFAULT_REGISTRY_REALM;
   const effectiveRegistry = registryRealm.trim() || canonicalRegistry;
   const walletNamespace = `gno.land/r/${walletAddress || "YOUR_GNO_ADDR"}/`;
@@ -553,7 +553,7 @@ export default function LeftDrawer({
                 { label: "grc20factory", path: "gno.land/r/demo/defi/grc20factory", expr: "ListTokens(1, 10)" },
                 { label: "$wugnot", path: "gno.land/r/gnoland/wugnot", expr: "TotalSupply()" },
                 { label: "grc20reg", path: "gno.land/r/nt/grc20reg/v0", expr: 'Render("")' },
-                { label: "My GnoForge", path: registryRealm, expr: "GetRegistryJSON()" },
+                { label: "My RealmForge", path: registryRealm, expr: "GetRegistryJSON()" },
               ].map((p) => (
                 <button
                   key={p.path}
@@ -690,7 +690,7 @@ export default function LeftDrawer({
                 className="flex-1 py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 {auditLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                GnoAI Security Audit
+                RealmAI Security Audit
               </button>
             </div>
 
@@ -795,12 +795,12 @@ export default function LeftDrawer({
               );
             })()}
 
-            {/* 2. GNOAI DEEP SECURITY REVIEW (Shown separately — never hides Static findings) */}
+            {/* 2. REALMAI DEEP SECURITY REVIEW (Shown separately — never hides Static findings) */}
             {aiAuditResult && (
               <div className="p-3 rounded-xl bg-gradient-to-br from-[#0F1B26] to-[#13222A] border border-emerald-500/35 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> GnoAI Deep Review
+                    <Sparkles className="w-3.5 h-3.5" /> RealmAI Deep Review
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-mono text-[11px] font-extrabold border ${
@@ -1003,7 +1003,7 @@ export default function LeftDrawer({
                   {coreRealmDeployed && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                   )}
-                  {coreRealmDeployed ? "Core GnoForge LIVE" : "Deploy Core GnoForge Registry"}
+                  {coreRealmDeployed ? "Core RealmForge LIVE" : "Deploy Core RealmForge Registry"}
                 </div>
                 <a
                   href={getGnowebUrl(registryRealm)}
@@ -1038,7 +1038,7 @@ export default function LeftDrawer({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeployCoreGnoForge(`_v${Math.floor(Date.now() / 1000).toString().slice(-3)}`)}
+                      onClick={() => onDeployCoreRealmForge(`_v${Math.floor(Date.now() / 1000).toString().slice(-3)}`)}
                       disabled={Boolean(busyAction)}
                       title={`Deploy an updated new package path on Onyx-1 (-${AI_CREDIT_COSTS.deploy} cr)`}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
@@ -1050,17 +1050,17 @@ export default function LeftDrawer({
               ) : (
                 <>
                   <p className="text-[11px] text-slate-400">
-                    Publish <code className="text-cyan-300">gnoforge.gno</code> on{" "}
+                    Publish <code className="text-cyan-300">realmforge.gno</code> on{" "}
                     <strong>onyx-1</strong> with 1 click (<code className="text-indigo-300">/vm.m_addpkg</code>).
                   </p>
                   <button
-                    onClick={() => onDeployCoreGnoForge()}
+                    onClick={() => onDeployCoreRealmForge()}
                     disabled={Boolean(busyAction)}
                     className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
                   >
                     {busyAction === "deploy-core"
                       ? "Deploying in Adena…"
-                      : `1-Click Deploy GnoForge Realm (-${AI_CREDIT_COSTS.deploy} cr)`}
+                      : `1-Click Deploy RealmForge Realm (-${AI_CREDIT_COSTS.deploy} cr)`}
                   </button>
                 </>
               )}

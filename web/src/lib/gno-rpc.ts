@@ -5,7 +5,11 @@ export const DEFAULT_GNO_CHAIN_ID =
 export const DEFAULT_FACTORY_REALM =
   process.env.NEXT_PUBLIC_GNO_FACTORY_REALM || "gno.land/r/demo/defi/grc20factory";
 export const DEFAULT_REGISTRY_REALM =
-  process.env.NEXT_PUBLIC_GNOFORGE_REGISTRY_REALM || "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge";
+  process.env.NEXT_PUBLIC_REALMFORGE_REGISTRY_REALM ||
+  process.env.NEXT_PUBLIC_GNOFORGE_REGISTRY_REALM ||
+  "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge";
+export const LEGACY_DEFAULT_REGISTRY_REALM =
+  "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge";
 
 export interface GnoParamDef {
   Name: string;

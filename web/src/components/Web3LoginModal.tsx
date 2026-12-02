@@ -13,7 +13,7 @@ interface Web3LoginModalProps {
 }
 
 const PERKS = [
-  "Full Agentic GnoAI & Determinism Security Audits",
+  "Full Agentic RealmAI & Determinism Security Audits",
   "Per-Wallet Vault, Custom Files & Saved Chat Memory",
   "No-Code GRC20 Token Studio & 1-Click Onyx-1 Deploys",
 ];
@@ -53,11 +53,11 @@ export default function Web3LoginModal({
 
           <div className="relative flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl overflow-hidden border border-cyan-400/40 shadow-md shadow-cyan-500/20 bg-[#0B101D] shrink-0">
-              <Image src="/gnoforge-logo.png" alt="GnoForge AI" width={36} height={36} className="w-full h-full object-cover" />
+              <Image src="/realmforge-logo.png" alt="RealmForge AI" width={36} height={36} className="w-full h-full object-cover" />
             </div>
             <div>
-              <div className="text-sm font-bold text-white leading-tight">GnoForge Web3</div>
-              <div className="text-[10.5px] text-cyan-300 font-medium">Gno.land Onyx-1 Studio</div>
+              <div className="text-sm font-bold text-white leading-tight">RealmForge Web3</div>
+              <div className="text-[10.5px] text-cyan-300 font-medium">Independent Onyx-1 Studio</div>
             </div>
           </div>
 
@@ -85,7 +85,7 @@ export default function Web3LoginModal({
               <div>
                 <h2 className="text-base font-bold text-white">Sign in with Gno Wallet</h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Connect your Adena wallet to unlock your personal vault, GnoAI credits, and live deployments.
+                  Connect your Adena wallet to unlock your personal vault, RealmAI credits, and live deployments.
                 </p>
               </div>
               <button

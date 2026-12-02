@@ -58,7 +58,7 @@ export default function ActivityRail({
       <div className="flex flex-col items-center gap-2">
         <button
           onClick={onToggleAi}
-          title="Toggle GnoAI Copilot"
+          title="Toggle RealmAI Copilot"
           className={`w-11 py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
             showRight
               ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 shadow-[0_0_14px_rgba(16,185,129,0.2)]"
@@ -66,7 +66,7 @@ export default function ActivityRail({
           }`}
         >
           <Sparkles className="w-4 h-4" />
-          <span className="text-[9.5px] font-medium">GnoAI</span>
+          <span className="text-[9.5px] font-medium">RealmAI</span>
         </button>
       </div>
     </aside>

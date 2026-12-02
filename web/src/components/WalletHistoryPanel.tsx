@@ -137,7 +137,7 @@ export default function WalletHistoryPanel({
             <div className="space-y-1">
               <div className="font-bold text-white text-xs">Per-Wallet Web3 Memory</div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Connect your Adena wallet to auto-load your on-chain tokens, audit certificates, deployments, and saved GnoAI chat history.
+                Connect your Adena wallet to auto-load your on-chain tokens, audit certificates, deployments, and saved RealmAI chat history.
               </p>
             </div>
             <button
@@ -277,7 +277,7 @@ export default function WalletHistoryPanel({
                   {!portfolio?.tokens.length ? (
                     <div className="p-2.5 rounded-lg bg-[#0D1117] border border-slate-800 text-[11px] text-slate-400">
                       {portfolioLoading
-                        ? "Scanning Onyx-1 GnoForge & GRC20Factory realms…"
+                        ? "Scanning Onyx-1 RealmForge & GRC20Factory realms…"
                         : "No tokens found yet for this address. Launch one in Token Studio!"}
                     </div>
                   ) : (
@@ -358,7 +358,7 @@ export default function WalletHistoryPanel({
                         )}
                         {(aud.engine || aud.attestation) && (
                           <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                            {aud.attestation || "WALLET_SELF_ATTESTED"} · {aud.engine || "gnoforge"}
+                            {aud.attestation || "WALLET_SELF_ATTESTED"} · {aud.engine || "realmforge"}
                           </div>
                         )}
                         <div className="flex items-center justify-between text-[10px] text-slate-500">
@@ -442,7 +442,7 @@ export default function WalletHistoryPanel({
               </div>
             )}
 
-            {/* SAVED GNOAI CHAT SESSIONS */}
+            {/* SAVED REALMAI CHAT SESSIONS */}
             {subView === "chats" && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -451,7 +451,7 @@ export default function WalletHistoryPanel({
                     onClick={onOpenAiChat}
                     className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
                   >
-                    <Sparkles className="w-3 h-3" /> Open GnoAI Panel
+                    <Sparkles className="w-3 h-3" /> Open RealmAI Panel
                   </button>
                   {chatSessions.length > 0 && (
                     <button
@@ -466,7 +466,7 @@ export default function WalletHistoryPanel({
 
                 {chatSessions.length === 0 ? (
                   <div className="p-3 rounded-xl bg-[#0D1117] border border-slate-800 text-[11px] text-slate-400">
-                    No GnoAI conversations saved for this wallet yet. Every chat thread auto-saves per wallet address!
+                    No RealmAI conversations saved for this wallet yet. Every chat thread auto-saves per wallet address!
                   </div>
                 ) : (
                   <div className="space-y-1.5">

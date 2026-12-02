@@ -1,20 +1,22 @@
-# GnoForge AI
+# RealmForge AI
 
-**An AI-Native Remix-Style Web3 IDE, No-Code GRC20 Token Studio, Live Chain Explorer, Security Auditor & On-Chain Audit Registry built natively for Gno.land (`onyx-1`, GnoVM `v0.9`).**
+**An independent Remix-Style Web3 IDE, No-Code GRC20 Token Studio, Live Chain Explorer, Security Auditor & On-Chain Audit Registry built for the Gno.land ecosystem (`onyx-1`, GnoVM `v0.9`).**
+
+> **Notice:** *RealmForge AI is an independent open-source community developer tool built for the Gnome Tavern Hackathon. It is not affiliated with, endorsed by, or an official product of Gno.land.*
 
 [![Next.js](https://img.shields.io/badge/Next.js-15.2.3-black?logo=next.js)](https://nextjs.org/)
-[![Gno.land](https://img.shields.io/badge/Gno.land-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
+[![Target Network](https://img.shields.io/badge/Network-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
 [![Auth](https://img.shields.io/badge/Auth-Pure%20Adena%20Web3-10b981)](https://adena.app/)
 [![Database](https://img.shields.io/badge/Web2%20DB-Zero%20(100%25%20On--Chain%20%2B%20Vault)-6366f1)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-GnoForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE** and **VS Code** with Gno.land's deterministic Go-based smart contracts (`gno = "0.9"`), **Pure Adena Web3 Authentication**, **No-Code GRC20 launching**, live ABCI chain state inspection (`vm/qrender`, `vm/qfuncs`, `vm/qfile`, `vm/qeval`), and **Gemini 2.5 Flash Gno v0.9 Auditing** — **with zero centralized Web2 database or custodial logins**.
+RealmForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE** and **VS Code** with Gno.land's deterministic Go-based smart contracts (`gno = "0.9"`), **Pure Adena Web3 Authentication**, **No-Code GRC20 launching**, live ABCI chain state inspection (`vm/qrender`, `vm/qfuncs`, `vm/qfile`, `vm/qeval`), and **Gemini 2.5 Flash RealmAI Auditing** — **with zero centralized Web2 database or custodial logins**.
 
 ---
 
 ## Table of Contents
 
-- [Why GnoForge AI?](#why-gnoforge-ai)
+- [Why RealmForge AI?](#why-realmforge-ai)
 - [Architecture](#architecture)
 - [Core Features](#core-features)
 - [Credit & Plan Economics (Testnet Native)](#credit--plan-economics-testnet-native)
@@ -25,11 +27,11 @@ GnoForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE**
 
 ---
 
-## Why GnoForge AI?
+## Why RealmForge AI?
 
-Building smart contracts on Gno.land often requires juggling CLI flags, manual `gnomod.toml` manifests, breaking v0.9 package/stdlib migrations (`chain/runtime` & `chain/banker` instead of legacy `std`), and writing ad-hoc token boilerplate. **GnoForge AI brings the complete smart-contract lifecycle into one browser studio:**
+Building smart contracts on Gno.land often requires juggling CLI flags, manual `gnomod.toml` manifests, breaking v0.9 package/stdlib migrations (`chain/runtime` & `chain/banker` instead of legacy `std`), and writing ad-hoc token boilerplate. **RealmForge AI brings the complete smart-contract lifecycle into one browser studio:**
 
-1. **Zero Web2 Lock-In**: Pure **Adena Wallet** identity + Guest Sandbox Mode + client-side Per-Wallet Vault storage (`Export` / `Import` portable JSON) + on-chain Gno realm state.
+1. **Zero Web2 Lock-In**: Pure **Adena Wallet** identity + Guest Sandbox Mode + client-side Per-Wallet Vault storage (`Export` / `Import` portable JSON) + on-chain realm state.
 2. **Real Gno v0.9 Guardrails**: Pre-validates package paths, namespace locks (`gno.land/r/<wallet_address>/...`), determinism rules (goroutines, `math/rand`, `float32/64`), and GRC20 duplicate symbols before Adena even opens.
 3. **End-to-End Token & Realm Workflow**: Write, audit, generate `_test.gno` suites, launch tokens via `grc20factory` or deploy standalone realms, stamp SHA-256 audit certificates on-chain, and execute live ABI functions from one UI.
 
@@ -39,14 +41,14 @@ Building smart contracts on Gno.land often requires juggling CLI flags, manual `
 
 ```mermaid
 flowchart LR
-    User["Developer Browser (Adena Wallet + Guest Vault)"] --> UI["GnoForge IDE (Next.js 15 + Monaco + Resizable Panes)"]
+    User["Developer Browser (Adena Wallet + Guest Vault)"] --> UI["RealmForge IDE (Next.js 15 + Monaco + Resizable Panes)"]
     UI -->|Sign Tx /bank.MsgSend, vm.m_addpkg, vm.m_call| Adena["Adena Wallet Extension (onyx-1)"]
     UI -->|ABCI / RPC Read Proxy| GnoProxy["/api/gno (Server Proxy)"]
     UI -->|Gno v0.9 Codegen, Audit & Testgen| AIProxy["/api/ai (Gemini 2.5 Flash)"]
-    Adena -->|Settles Passes & Deploys| Onyx["Gno.land onyx-1 Testnet"]
+    Adena -->|Settles Passes & Deploys| Onyx["Onyx-1 Testnet (GnoVM v0.9)"]
     Adena -->|GNOT Testnet Pass Boost| Treasury["Owner Treasury Wallet"]
     GnoProxy -->|status, balance, qfile, qfuncs, qrender, qeval| Onyx
-    Onyx --> CoreRealm["realms/gnoforge/gnoforge.gno"]
+    Onyx --> CoreRealm["realms/realmforge/realmforge.gno"]
     Onyx --> Factory["gno.land/r/demo/defi/grc20factory"]
 ```
 
@@ -55,35 +57,35 @@ flowchart LR
 ## Core Features
 
 ### 1. Resizable Remix-Style Developer IDE (`web/src/components/`)
-- **VS Code-Grade Draggable Layout**: Resize Left Sidebar width (`240px–540px`), Right GnoAI Assistant width (`260px–640px`), and Bottom Terminal height (`105px–500px`) seamlessly with Monaco `automaticLayout` sync, live dimension pills, double-click reset, and `localStorage` persistence (`gnoforge_layout_v1`).
+- **VS Code-Grade Draggable Layout**: Resize Left Sidebar width (`240px–540px`), Right RealmAI Assistant width (`260px–640px`), and Bottom Terminal height (`105px–500px`) seamlessly with Monaco `automaticLayout` sync, live dimension pills, double-click reset, and `localStorage` persistence (`realmforge_layout_v1`).
 - **Nested File Explorer & Multi-Tab Monaco Editor**: Create custom `.gno` / `.toml` / `.md` files and nested folders, edit with Go syntax highlighting, and trigger 1-click quick actions (`Edit Contract`, `Explain Contract`, `Security Audit`, `Generate _test.gno`, `Token Wizard`, `Deploy to Onyx-1`).
-- **Web3 Branded Preloader & Bottom Status Bar**: Custom GnoForge branding (`gnoforge-logo.png` / favicon) with live Onyx-1 block telemetry and terminal logs (`Terminal & Tx Logs` + `Live Chain State vm/qrender`).
+- **Web3 Branded Preloader & Bottom Status Bar**: Custom RealmForge branding (`realmforge-logo.png` / favicon) with live Onyx-1 block telemetry and terminal logs (`Terminal & Tx Logs` + `Live Chain State vm/qrender`).
 
 ### 2. No-Code GRC20 Token Studio & Live Testnet Faucet
 - **1-Click Factory Launch (`grc20factory.New`)**: Configure Token Name, Symbol, Decimals, Initial Supply, and Faucet Drip with automatic pre-flight duplicate symbol validation against live on-chain tokens (`$GBLD`, `$GSAI`, `$INNOX`, `$INNOXNEW`, etc.).
 - **Generate `.gno` & Deploy Standalone Realm**: Automatically scaffolds a complete standalone `gno = "0.9"` GRC20 token package (`grc20` + `grc20reg`) into your workspace and deploys it under your connected wallet namespace via `/vm.m_addpkg`.
-- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click.
+- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click (with per-wallet `3600s` cooldown and lifetime cap inside `realmforge.gno`).
 
 ### 3. Security Analyzer, AI Auditor & Immutable On-Chain Registry
 - **Free Function-Scoped Static Determinism Scanner (`web/src/lib/gno-analyzer.ts`)**: Parses Gno functions with comment/string-aware brace matching (so one protected function never hides an unprotected sibling) and checks `GNO-STRUCT`, legacy `std` imports (`GNO-V09-COMPAT`), `GNO-IMPORT-COINS`, `GNO-BANKER-SIG`, goroutines/randomness (`GNO-DETERMINISM`), floating point math (`GNO-FLOAT`), per-function caller guards (`GNO-AUTH-01`), `int64` input bounds (`GNO-INPUT-BOUNDS`), `map[...]` state (`GNO-STATE-MAP`), fee accounting (`GNO-FEE-ACCOUNTING`), and Explorer `Render()` compliance.
 - **Gemini 2.5 Flash Deep Security Audit (Separate Section + Provenance)**: Computes FIPS 180-4 SHA-256 digests (`sha256:<64-hex>`) with zero `fnv32` fallback, returns `aiAvailable: false` (never fabricating a fallback score if offline), discloses partial scans (`> 24,000` chars), and signs report digests with a server HMAC provenance signature.
 - **Append-Only, Self-Attested On-Chain Stamp**: Stores non-overwriting revisions (`Revision`, `GetAuditHistoryPage`), separate source & report SHA-256 digests, engine provenance, and derives honest badges (`SELF_ATTESTED_PASS` / `REVIEW_RECOMMENDED` / `HIGH_RISK`) strictly on-chain from score inside `PublishAuditAttested(...)`.
 
-### 4. Multi-Thread GnoAI Assistant (`Chat History` + `+ New`) + Abuse Protection
+### 4. Multi-Thread RealmAI Assistant (`Chat History` + `+ New`) + Abuse Protection
 - **Saved Multi-Conversation Threads**: Every chat auto-saves with prompt-derived titles, context file tags, message counts, timestamps, and live previews inside the **`History (N)`** drawer (with search, resume, delete, and `+ New` thread creation — synced per Wallet Vault and Guest mode).
 - **1-Click Code Insertion**: Copy snippets, apply code directly into the open file (`Apply`), or create a brand-new `.gno` file (`New File`).
 - **Server Quota Ledger, Rate Limiting & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with sliding-window rate limits (`15/min`, `90/hr`), HMAC-signed `HttpOnly` cookies backed by a durable quota ledger (preventing cookie-clear resets; optional Upstash Redis for serverless), and strict TM2/Cosmos Protobuf wire-decoded `/bank.MsgSend` verification via `/api/credits/verify` (immune to memo spoofing & tx replay).
 
 ### 5. Pure Web3 Identity, Persistent Sessions & Per-Wallet Vault
 - **Adena-Only Auth + Resilient Session Restore**: Restores your Wallet Vault cleanly across page reloads and Adena extension idle auto-locks (never auto-logging you out unless you click Disconnect), and automatically prompts Adena unlock when signing transactions.
-- **Per-Wallet Portfolio & Activity Sync (`Vault`)**: Scans `gnoforge` / `gnoforge_v2` (`GetRegistryJSON` + `TokenBalanceOf`) and `grc20factory` (`ListTokens` + `BalanceOf`) using exact `BigInt` decimal formatting, tracks deployments/txs with GnoScan links, and supports JSON Vault Export/Import.
+- **Per-Wallet Portfolio & Activity Sync (`Vault`)**: Scans `realmforge*` (and backward-compatible prior Onyx-1 factory/registry realms) via `GetRegistryJSON` + `TokenBalanceOf` and `grc20factory` (`ListTokens` + `BalanceOf`) using exact `BigInt` decimal formatting, tracks deployments/txs with GnoScan links, and supports JSON Vault Export/Import.
 - **Dedicated Legal & Terms Portal (`/terms`)**: Clear Web3 Terms of Use, Onyx-1 Testnet Credit Policy, and Zero-Web2-DB Privacy Notice.
 
 ---
 
 ## Credit & Plan Economics (Testnet Native)
 
-GnoForge uses an interactive on-chain Testnet Pass & Credit meter (`web/src/components/PlanCreditsModal.tsx`) settled transparently via Adena `/bank.MsgSend` to the configured Owner Treasury (plus instant free Hackathon Test Passes for judging):
+RealmForge uses an interactive on-chain Testnet Pass & Credit meter (`web/src/components/PlanCreditsModal.tsx`) settled transparently via Adena `/bank.MsgSend` to the configured Owner Treasury (plus instant free Hackathon Test Passes for judging):
 
 | Plan Tier | Onyx-1 Boost | Credits Included | Features |
 | :--- | :--- | :--- | :--- |
@@ -107,18 +109,21 @@ GnoForge uses an interactive on-chain Testnet Pass & Credit meter (`web/src/comp
 ## Project Structure
 
 ```text
-gnoforge-ai/
+realmforge-ai/
 ├── realms/
-│   └── gnoforge/
+│   └── realmforge/
 │       ├── gnomod.toml                    # Gno module manifest (gno = "0.9")
-│       ├── gnoforge.gno                   # GRC20 Token Factory + Faucet + Audit Certificate Registry
-│       └── gnoforge_test.gno              # Unit tests covering token lifecycle & audit stamping
+│       ├── realmforge.gno                 # GRC20 Token Factory + Faucet + Audit Certificate Registry
+│       └── realmforge_test.gno            # Unit tests covering token lifecycle & audit stamping
 ├── web/
 │   ├── .env.example                       # Environment template (Gemini + Onyx-1 RPC + Treasury)
 │   ├── package.json                       # Next.js 15.2.3, React 19, Monaco, Lucide, Tailwind v4
+│   ├── tsconfig.test.json                 # Standalone compiler config for runtime security tests
+│   ├── tests/
+│   │   └── security-suite.ts              # Automated verification for SHA-256, analyzer & Protobuf TX
 │   ├── public/
-│   │   ├── gnoforge-logo.png              # Brand identity mark
-│   │   └── gnoforge-favicon.png           # App favicon asset
+│   │   ├── realmforge-logo.png            # Brand identity mark
+│   │   └── realmforge-favicon.png         # App favicon asset
 │   └── src/
 │       ├── app/
 │       │   ├── api/ai/route.ts            # Server-only Gemini 2.5 Flash codegen/audit + HMAC provenance
@@ -129,7 +134,7 @@ gnoforge-ai/
 │       │   └── page.tsx                   # Resizable IDE orchestrator, Wallet Vault & tx flows
 │       ├── components/
 │       │   ├── ActivityRail.tsx           # Left IDE rail navigation
-│       │   ├── AiAssistantPanel.tsx       # Multi-thread GnoAI Copilot + History drawer
+│       │   ├── AiAssistantPanel.tsx       # Multi-thread RealmAI Copilot + History drawer
 │       │   ├── BottomTerminal.tsx         # Resizable Tx logs & Markdown Render viewer
 │       │   ├── CodeEditorPane.tsx         # Multi-tab Monaco workspace + quick actions
 │       │   ├── FileExplorerTree.tsx       # Nested folder & file CRUD tree
@@ -156,14 +161,14 @@ gnoforge-ai/
 ## Local Setup & Verification
 
 ### 1. Run Gno Smart Contract Tests
-Make sure the Gno CLI is installed (`gno version`), then run inside `realms/gnoforge`:
+Make sure the Gno CLI is installed (`gno version`), then run inside `realms/realmforge`:
 
 ```bash
-cd realms/gnoforge
+cd realms/realmforge
 gno test -v .
 ```
 
-Unit tests in `gnoforge_test.gno`:
+Unit tests in `realmforge_test.gno`:
 - `TestLaunchTokenFaucetCooldownCapAndTransfer`
 - `TestPublishAuditHistoryBadgeDerivationAndPagination`
 
@@ -179,9 +184,9 @@ Edit `web/.env.local` with your configuration (secrets stay strictly server-side
 - `NEXT_PUBLIC_GNO_RPC_URL`: `https://rpc.onyx.testnets.gno.land`
 - `NEXT_PUBLIC_GNO_CHAIN_ID`: `onyx-1`
 - `NEXT_PUBLIC_GNO_FACTORY_REALM`: `gno.land/r/demo/defi/grc20factory`
-- `NEXT_PUBLIC_GNOFORGE_REGISTRY_REALM`: Your deployed GnoForge registry realm path
-- `NEXT_PUBLIC_GNOFORGE_TREASURY_ADDRESS`: Treasury `g1...` address for Testnet Pass GNOT transfers
-- *(Optional production serverless hardening)*: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `GNOFORGE_QUOTA_SECRET`
+- `NEXT_PUBLIC_REALMFORGE_REGISTRY_REALM`: Your deployed RealmForge registry realm path
+- `NEXT_PUBLIC_REALMFORGE_TREASURY_ADDRESS`: Treasury `g1...` address for Testnet Pass GNOT transfers
+- *(Optional production serverless hardening)*: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REALMFORGE_QUOTA_SECRET`
 
 Install dependencies, run security tests, verify build, and launch:
 
@@ -189,7 +194,7 @@ Install dependencies, run security tests, verify build, and launch:
 npm install
 npm run test:security
 npx tsc --noEmit
-npx eslint src
+npx eslint src tests
 npm run build
 npm run dev
 ```
@@ -200,13 +205,11 @@ Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx`
 
 ## Live On-Chain Deployments (`onyx-1`)
 
-- **Core GnoForge v1 (Audit & Registry Realm):**
-  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge`
-  - Gnoweb Explorer: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge
-  - Deploy Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)
-- **GnoForge v2 (Live `$LKRX` Lanka Coin Deployment):**
-  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2`
-  - Gnoweb Explorer: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2
+- **Core RealmForge Target Namespace:**
+  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge`
+- **Historical Early Testnet Deployments (backward-compatible in Wallet Vault):**
+  - Core Registry v1 Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)
+  - `$LKRX` Lanka Coin Testnet Deploy (`_v2`): https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2
 - **Shared GRC20 Token Factory Integration:**
   - Realm Path: `gno.land/r/demo/defi/grc20factory`
 - **Onyx-1 Platform Treasury:**

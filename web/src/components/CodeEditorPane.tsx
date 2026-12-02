@@ -111,7 +111,7 @@ export default function CodeEditorPane({
       {activeFile && (
         <div className="h-7 px-3 bg-[#0B0F17] border-b border-slate-800/70 flex items-center justify-between text-[11px] select-none">
           <div className="flex items-center gap-1 min-w-0 overflow-hidden text-slate-500">
-            <span className="text-slate-400 font-medium">gnoforge_workspace</span>
+            <span className="text-slate-400 font-medium">realmforge_workspace</span>
             {pathSegments.map((seg, i) => (
               <React.Fragment key={i}>
                 <ChevronRight className="w-3 h-3 shrink-0 text-slate-600" />

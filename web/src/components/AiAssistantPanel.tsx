@@ -187,7 +187,7 @@ export default function AiAssistantPanel({
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
           <span className="text-xs font-bold tracking-wider uppercase text-slate-200 truncate">
-            GnoAI Assistant
+            RealmAI Assistant
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -231,7 +231,7 @@ export default function AiAssistantPanel({
           <button
             type="button"
             onClick={onClose}
-            title="Minimize / Close GnoAI"
+            title="Minimize / Close RealmAI"
             className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -249,7 +249,7 @@ export default function AiAssistantPanel({
             type="button"
             onClick={() => onOpenPlanModal("usage")}
             className="text-emerald-400 hover:text-cyan-300 font-medium flex items-center gap-1 shrink-0 cursor-pointer transition"
-            title="View GnoAI Credit Usage & Progress History"
+            title="View RealmAI Credit Usage & Progress History"
           >
             <Zap className="w-3 h-3 text-amber-300" />
             <span>{formatCredits(aiCredits)} · {PLAN_TIERS[planTier].badge}</span>
@@ -321,7 +321,7 @@ export default function AiAssistantPanel({
                 <MessageSquare className="w-6 h-6 text-slate-600 mx-auto" />
                 <div>
                   {chatSessions.length === 0
-                    ? "No saved GnoAI conversations yet."
+                    ? "No saved RealmAI conversations yet."
                     : "No chats match your search."}
                 </div>
                 <div className="text-[11px] text-slate-500">
@@ -374,7 +374,7 @@ export default function AiAssistantPanel({
 
                       {lastMsg && (
                         <p className="text-[11px] text-slate-400 line-clamp-1">
-                          {lastMsg.role === "user" ? "You: " : "GnoAI: "}
+                          {lastMsg.role === "user" ? "You: " : "RealmAI: "}
                           {lastMsg.text.replace(/```[\s\S]*?```/g, "[code snippet]")}
                         </p>
                       )}
@@ -403,15 +403,15 @@ export default function AiAssistantPanel({
             <div className="flex flex-col items-center gap-2.5">
               <div className="relative w-16 h-16 rounded-2xl p-[1.5px] bg-gradient-to-br from-cyan-400/70 via-indigo-500/60 to-emerald-400/60 shadow-[0_0_26px_rgba(34,211,238,0.22)]">
                 <Image
-                  src="/gnoforge-logo.png"
-                  alt="GnoForge AI Copilot"
+                  src="/realmforge-logo.png"
+                  alt="RealmForge AI Copilot"
                   width={64}
                   height={64}
                   className="w-full h-full rounded-[14px] object-cover"
                 />
               </div>
               <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-                Powered by GnoAI · v0.9
+                Powered by RealmAI · v0.9
               </span>
             </div>
             <div>
@@ -474,7 +474,7 @@ export default function AiAssistantPanel({
               >
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="font-bold text-[10px] uppercase tracking-wider text-cyan-400">
-                    {msg.role === "user" ? "You" : msg.provider ? `GnoAI · ${msg.provider}` : "GnoAI"}
+                    {msg.role === "user" ? "You" : msg.provider ? `RealmAI · ${msg.provider}` : "RealmAI"}
                   </span>
                 </div>
 
@@ -557,7 +557,7 @@ export default function AiAssistantPanel({
         {loading && (
           <div className="rounded-xl p-3 bg-[#0D1117] border border-slate-800 text-xs text-cyan-300 flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Synthesizing Gno v0.9 code with GnoAI…</span>
+            <span>Synthesizing Gno v0.9 code with RealmAI…</span>
           </div>
         )}
       </div>
@@ -575,7 +575,7 @@ export default function AiAssistantPanel({
               }
             }}
             rows={2}
-            placeholder="Ask GnoAI to write a token, escrow, or fix bugs…"
+            placeholder="Ask RealmAI to write a token, escrow, or fix bugs…"
             className="flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 outline-none resize-none"
           />
           <button

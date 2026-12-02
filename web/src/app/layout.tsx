@@ -13,16 +13,16 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "GnoForge AI — Remix IDE, AI Security Auditor & GRC20 Token Studio for Gno.land",
+  title: "RealmForge AI — Remix IDE, AI Security Auditor & GRC20 Token Studio for Gno.land",
   description:
-    "AI-powered browser IDE, no-code GRC20 custom token launcher, deterministic security auditor, and live Onyx-1 Realm caller for Gno.land.",
+    "Independent community browser IDE, no-code GRC20 custom token launcher, deterministic security auditor, and live Onyx-1 Realm caller built for Gno.land.",
   icons: {
     icon: [
-      { url: "/gnoforge-favicon.png", type: "image/png" },
+      { url: "/realmforge-favicon.png", type: "image/png" },
       { url: "/favicon.ico" },
     ],
-    shortcut: "/gnoforge-favicon.png",
-    apple: "/gnoforge-favicon.png",
+    shortcut: "/realmforge-favicon.png",
+    apple: "/realmforge-favicon.png",
   },
 };
 

@@ -169,7 +169,7 @@ export default function FileExplorerTree({
   const [workspaceOpen, setWorkspaceOpen] = React.useState(true);
   const [expandedFolders, setExpandedFolders] = React.useState<Record<string, boolean>>({
     realms: true,
-    "realms/gnoforge": true,
+    "realms/realmforge": true,
     "realms/escrow": true,
     "realms/voting": true,
     tokens: true,
@@ -479,7 +479,7 @@ export default function FileExplorerTree({
           <button
             type="button"
             onClick={onResetWorkspace}
-            title="Reset default GnoForge workspace"
+            title="Reset default RealmForge workspace"
             className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-300 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -544,7 +544,7 @@ export default function FileExplorerTree({
             )}
             <FolderOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span className="text-[11.5px] font-bold tracking-wide text-slate-200 truncate">
-              gnoforge_workspace
+              realmforge_workspace
             </span>
           </div>
           <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">

@@ -59,7 +59,7 @@ function getAdena(): AdenaProvider {
 
 export async function connectAdenaWallet(): Promise<AdenaAccountData> {
   const adena = getAdena();
-  await adena.AddEstablish("GnoForge AI — Gno.land Remix & Token Studio");
+  await adena.AddEstablish("RealmForge AI — Remix IDE & Token Studio for Gno.land");
 
   // Best-effort switch to onyx-1 testnet if supported by extension
   try {
@@ -177,7 +177,7 @@ export async function callGnoRealmFunction(params: {
       ],
       gasFee: 1000000,
       gasWanted: 5000000,
-      memo: params.memo || "Executed via GnoForge AI",
+      memo: params.memo || "Executed via RealmForge AI",
     },
     "Transaction rejected or failed in Adena."
   );
@@ -219,7 +219,7 @@ export async function deployGnoPackage(params: {
       ],
       gasFee: 2000000,
       gasWanted: 25000000,
-      memo: params.memo || "Deployed with GnoForge AI",
+      memo: params.memo || "Deployed with RealmForge AI",
     },
     "Package deployment failed in Adena."
   );
@@ -248,7 +248,7 @@ export async function sendUgnotTransfer(params: {
       ],
       gasFee: 100000,
       gasWanted: 2000000,
-      memo: params.memo || "GnoForge AI Plan Upgrade (Onyx-1 Testnet)",
+      memo: params.memo || "RealmForge AI Plan Upgrade (Onyx-1 Testnet)",
     },
     "GNOT transfer rejected or failed in Adena."
   );

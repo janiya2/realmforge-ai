@@ -6,12 +6,12 @@ import type { NextRequest } from "next/server";
 import {
   AI_CREDIT_COSTS,
   DEFAULT_FREE_CREDITS,
-  GNOFORGE_TREASURY_ADDRESS,
   PLAN_TIERS,
+  REALMFORGE_TREASURY_ADDRESS,
   type PlanTierId,
 } from "./wallet-vault";
 
-export const QUOTA_COOKIE_NAME = "gnoforge_quota";
+export const QUOTA_COOKIE_NAME = "realmforge_quota";
 
 export interface QuotaTokenPayload {
   remaining: number;
@@ -47,14 +47,19 @@ const EPHEMERAL_BOOT_SECRET = crypto.randomBytes(32).toString("hex");
 const HMAC_SECRET = crypto
   .createHash("sha256")
   .update(
-    `${process.env.GNOFORGE_QUOTA_SECRET || process.env.GEMINI_API_KEY || EPHEMERAL_BOOT_SECRET}::gnoforge-quota-v2`
+    `${
+      process.env.REALMFORGE_QUOTA_SECRET ||
+      process.env.GNOFORGE_QUOTA_SECRET ||
+      process.env.GEMINI_API_KEY ||
+      EPHEMERAL_BOOT_SECRET
+    }::realmforge-quota-v2`
   )
   .digest("hex");
 
 const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || "";
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
-const LEDGER_REDIS_KEY = "gnoforge:security-ledger:v1";
-const LOCAL_LEDGER_PATH = path.join(os.tmpdir(), "gnoforge-security-ledger-v1.json");
+const LEDGER_REDIS_KEY = "realmforge:security-ledger:v1";
+const LOCAL_LEDGER_PATH = path.join(os.tmpdir(), "realmforge-security-ledger-v1.json");
 
 let memoryLedger: SecurityLedgerState | null = null;
 let writeChain: Promise<void> = Promise.resolve();
@@ -183,7 +188,14 @@ export function getClientIp(req: NextRequest): string {
 
 export function getClientKey(req: NextRequest, walletAddress?: string): string {
   const ip = getClientIp(req);
-  const wallet = (walletAddress || req.headers.get("x-gnoforge-wallet") || "").trim().toLowerCase();
+  const wallet = (
+    walletAddress ||
+    req.headers.get("x-realmforge-wallet") ||
+    req.headers.get("x-gnoforge-wallet") ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
   return wallet ? `${ip}:${wallet}` : ip;
 }
 
@@ -613,7 +625,7 @@ export async function verifyOnyxBoostTx(params: {
     return { ok: false, error: "Decoded protobuf transaction contains no /bank.MsgSend message." };
   }
 
-  const expectedRecipient = GNOFORGE_TREASURY_ADDRESS.trim().toLowerCase();
+  const expectedRecipient = REALMFORGE_TREASURY_ADDRESS.trim().toLowerCase();
   const expectedSender = params.walletAddress?.trim().toLowerCase();
 
   const matchingSend = sends.find((msg) => {
@@ -628,7 +640,7 @@ export async function verifyOnyxBoostTx(params: {
       ok: false,
       error: `Structured MsgSend check failed: expected >=${tier.ugnotCost}ugnot from ${
         params.walletAddress || "wallet"
-      } to ${GNOFORGE_TREASURY_ADDRESS}.`,
+      } to ${REALMFORGE_TREASURY_ADDRESS}.`,
     };
   }
 

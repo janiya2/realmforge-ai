@@ -1,4 +1,4 @@
-package gnoforge
+package realmforge
 
 import (
 	"chain/runtime"
@@ -74,19 +74,19 @@ func LaunchToken(cur realm, name, symbol string, decimals int, initialMint, fauc
 	cleanSym := strings.ToUpper(strings.TrimSpace(symbol))
 
 	if cleanName == "" || cleanSym == "" {
-		panic("gnoforge: token name and symbol are required")
+		panic("realmforge: token name and symbol are required")
 	}
 	if len(cleanSym) > 12 {
-		panic("gnoforge: symbol must be 12 characters or fewer")
+		panic("realmforge: symbol must be 12 characters or fewer")
 	}
 	if decimals < 0 || decimals > 18 {
-		panic("gnoforge: decimals must be between 0 and 18")
+		panic("realmforge: decimals must be between 0 and 18")
 	}
 	if initialMint < 0 || faucet < 0 {
-		panic("gnoforge: initialMint and faucet must be non-negative")
+		panic("realmforge: initialMint and faucet must be non-negative")
 	}
 	if instances.Has(cleanSym) {
-		panic("gnoforge: token symbol already exists")
+		panic("realmforge: token symbol already exists")
 	}
 
 	token, ledger := grc20.NewToken(cleanName, cleanSym, decimals, nextTokenID.Next(), cur)
@@ -122,17 +122,17 @@ func LaunchToken(cur realm, name, symbol string, decimals int, initialMint, fauc
 func FaucetClaim(cur realm, symbol string) {
 	inst := mustGetToken(symbol)
 	if inst.faucet <= 0 {
-		panic("gnoforge: faucet is disabled for this token")
+		panic("realmforge: faucet is disabled for this token")
 	}
 	if inst.faucetCap > 0 && inst.faucetMinted+inst.faucet > inst.faucetCap {
-		panic("gnoforge: lifetime faucet emission cap reached for this token")
+		panic("realmforge: lifetime faucet emission cap reached for this token")
 	}
 	caller := cur.Previous().Address()
 	now := time.Now().Unix()
 	if prev := inst.lastClaims.Get(caller.String()); prev != nil {
 		nextAllowed := prev.(int64) + inst.faucetCooldown
 		if now < nextAllowed {
-			panic(ufmt.Sprintf("gnoforge: faucet cooldown active (%ds remaining)", nextAllowed-now))
+			panic(ufmt.Sprintf("realmforge: faucet cooldown active (%ds remaining)", nextAllowed-now))
 		}
 	}
 	inst.lastClaims.Set(caller.String(), now)
@@ -146,7 +146,7 @@ func SetFaucetCap(cur realm, symbol string, newCap int64) {
 	inst := mustGetToken(symbol)
 	inst.admin.AssertOwnedBy(cur.Previous().Address())
 	if newCap < 0 || newCap < inst.faucetMinted {
-		panic("gnoforge: cap must be non-negative and >= already faucet-minted supply")
+		panic("realmforge: cap must be non-negative and >= already faucet-minted supply")
 	}
 	inst.faucetCap = newCap
 }
@@ -156,7 +156,7 @@ func MintToken(cur realm, symbol string, to address, amount int64) {
 	inst := mustGetToken(symbol)
 	inst.admin.AssertOwnedBy(cur.Previous().Address())
 	if amount <= 0 {
-		panic("gnoforge: mint amount must be positive")
+		panic("realmforge: mint amount must be positive")
 	}
 	checkErr(inst.ledger.Mint(to, amount))
 }
@@ -173,7 +173,7 @@ func TransferToken(cur realm, symbol string, to address, amount int64) {
 // Caller-supplied badge strings are intentionally ignored; the on-chain badge is derived
 // strictly as SELF_ATTESTED_PASS / REVIEW_RECOMMENDED / HIGH_RISK from the score.
 func PublishAudit(cur realm, targetRealm, auditHash string, score int, badge, summary string) {
-	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, "gnoforge-ide-self-attested", "")
+	PublishAuditAttested(cross(cur), targetRealm, auditHash, "", score, summary, "realmforge-ide-self-attested", "")
 }
 
 // PublishAuditWithEngine records a new append-only audit attestation with explicit engine metadata.
@@ -193,19 +193,19 @@ func PublishAuditAttested(cur realm, targetRealm, sourceHash, reportHash string,
 	cleanSig := strings.TrimSpace(serverSig)
 
 	if cleanEngine == "" {
-		cleanEngine = "gnoforge-ide-self-attested"
+		cleanEngine = "realmforge-ide-self-attested"
 	}
 	if cleanTarget == "" || !isValidSha256(cleanSourceHash) {
-		panic("gnoforge: targetRealm and valid sha256:<64-hex> source digest are required")
+		panic("realmforge: targetRealm and valid sha256:<64-hex> source digest are required")
 	}
 	if cleanReportHash != "" && !isValidSha256(cleanReportHash) {
-		panic("gnoforge: reportHash must be empty or a valid sha256:<64-hex> digest")
+		panic("realmforge: reportHash must be empty or a valid sha256:<64-hex> digest")
 	}
 	if cleanReportHash == "" {
 		cleanReportHash = cleanSourceHash
 	}
 	if score < 0 || score > 100 {
-		panic("gnoforge: score must be between 0 and 100")
+		panic("realmforge: score must be between 0 and 100")
 	}
 
 	// Never trust caller-supplied "VERIFIED_SECURE" claims; derive honest label on-chain.
@@ -406,7 +406,7 @@ func Render(path string) string {
 			return md.H1("Audit Not Found") + md.Paragraph("No on-chain audit attestation exists yet for: "+target)
 		}
 		r := v.(*AuditRecord)
-		out := md.H1("GnoForge Security Attestation")
+		out := md.H1("RealmForge Security Attestation")
 		out += md.Paragraph("_Notice: Self-attested IDE/AI digest signed by auditor wallet — verify source hash independently; not a third-party human audit._")
 		out += md.BulletItem("Target Realm: " + md.Bold(r.TargetRealm))
 		out += md.BulletItem(ufmt.Sprintf("Latest Score: %s (`%s` · `%s`) — Revision #%d", md.Bold(ufmt.Sprintf("%d/100", r.Score)), r.Badge, r.Attestation, r.Revision))
@@ -448,13 +448,13 @@ func Render(path string) string {
 		}
 	}
 
-	out := md.H1("GnoForge AI — On-Chain Token Factory & Audit Registry")
+	out := md.H1("RealmForge AI — On-Chain Token Factory & Audit Registry")
 	out += md.Paragraph(ufmt.Sprintf("Launched Tokens: **%d** | Historical Audit Records: **%d**", len(tokenOrder), len(auditHistory)))
 	out += md.Paragraph("_Note: Audit attestations represent self-attested SHA-256 source/report digests signed by the auditing wallet; badges (`SELF_ATTESTED_PASS` / `REVIEW_RECOMMENDED` / `HIGH_RISK`) are derived strictly on-chain from score._")
 
 	out += md.H2("Launched GRC20 Tokens")
 	if len(tokenOrder) == 0 {
-		out += md.Paragraph("_No tokens launched yet via GnoForge._")
+		out += md.Paragraph("_No tokens launched yet via RealmForge._")
 	} else {
 		for i := len(tokenOrder) - 1; i >= 0; i-- {
 			sym := tokenOrder[i]
@@ -522,7 +522,7 @@ func mustGetToken(symbol string) *tokenInstance {
 	cleanSym := strings.ToUpper(strings.TrimSpace(symbol))
 	v := instances.Get(cleanSym)
 	if v == nil {
-		panic("gnoforge: token does not exist: " + cleanSym)
+		panic("realmforge: token does not exist: " + cleanSym)
 	}
 	return v.(*tokenInstance)
 }

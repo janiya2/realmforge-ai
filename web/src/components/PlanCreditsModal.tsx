@@ -23,7 +23,7 @@ import {
 import { fetchGnoBalance } from "@/lib/gno-rpc";
 import {
   AI_CREDIT_COSTS,
-  GNOFORGE_TREASURY_ADDRESS,
+  REALMFORGE_TREASURY_ADDRESS,
   PLAN_TIERS,
   formatCredits,
   getCreditProgressMetrics,
@@ -100,7 +100,7 @@ const RELATION_META: Record<
 };
 
 const INCLUDED_FEATURES = [
-  "Agentic GnoAI Smart Contract Builder & Reviewer",
+  "Agentic RealmAI Smart Contract Builder & Reviewer",
   "AI Security Auditor & Determinism Checker",
   "Automated _test.gno Unit Test Suite Generator",
   "Immutable SHA-256 Audit Certificates (PublishAudit)",
@@ -160,7 +160,7 @@ export default function PlanCreditsModal({
     }
     wasOpenRef.current = open;
     if (open) {
-      fetchGnoBalance(GNOFORGE_TREASURY_ADDRESS)
+      fetchGnoBalance(REALMFORGE_TREASURY_ADDRESS)
         .then((res) => setTreasuryGnot(res.gnotFormatted))
         .catch(() => {});
     }
@@ -272,7 +272,7 @@ export default function PlanCreditsModal({
           <div className="flex items-center gap-2 text-xs text-slate-200">
             <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
             <span>
-              GnoAI & Studio Credits power <strong className="text-white">Token Studio Launches, Contract Deploys, AI Builds, Audits & Tests</strong>. Explorer, Faucet & Static Checks are always free!
+              RealmAI & Studio Credits power <strong className="text-white">Token Studio Launches, Contract Deploys, AI Builds, Audits & Tests</strong>. Explorer, Faucet & Static Checks are always free!
             </span>
           </div>
           {walletAddress ? (
@@ -300,7 +300,7 @@ export default function PlanCreditsModal({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <Zap className="w-4 h-4 text-amber-300 shrink-0" />
-              <span className="font-bold text-white">Remaining GnoAI Credits:</span>
+              <span className="font-bold text-white">Remaining RealmAI Credits:</span>
               <span className="font-mono font-extrabold text-cyan-300">
                 {aiCredits.toLocaleString()}
               </span>
@@ -368,8 +368,8 @@ export default function PlanCreditsModal({
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                   {upgradeReceipt.isHackathonPass
-                    ? `Your ${upgradeReceipt.tierName} Hackathon Pass is active! +${upgradeReceipt.creditsAdded.toLocaleString()} GnoAI credits are loaded directly into your Wallet Vault.`
-                    : `Your transfer of ${upgradeReceipt.gnotPaid} GNOT to Platform Owner Treasury (${GNOFORGE_TREASURY_ADDRESS.slice(0, 8)}…${GNOFORGE_TREASURY_ADDRESS.slice(-5)}) settled on Onyx-1 and unlocked +${upgradeReceipt.creditsAdded.toLocaleString()} GnoAI credits.`}
+                    ? `Your ${upgradeReceipt.tierName} Hackathon Pass is active! +${upgradeReceipt.creditsAdded.toLocaleString()} RealmAI credits are loaded directly into your Wallet Vault.`
+                    : `Your transfer of ${upgradeReceipt.gnotPaid} GNOT to Platform Owner Treasury (${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}) settled on Onyx-1 and unlocked +${upgradeReceipt.creditsAdded.toLocaleString()} RealmAI credits.`}
                 </p>
               </div>
 
@@ -470,7 +470,7 @@ export default function PlanCreditsModal({
             <>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-bold text-white">Choose your GnoAI Plan & Credits</h2>
+                  <h2 className="text-lg font-bold text-white">Choose your RealmAI Plan & Credits</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Your active plan is highlighted in green. Select any higher tier to <strong className="text-sky-300">Upgrade</strong> or lower tier to <strong className="text-amber-300">Downgrade</strong>.
                   </p>
@@ -527,7 +527,7 @@ export default function PlanCreditsModal({
                     <div className="space-y-2.5 pt-1 text-xs text-slate-200">
                       <div className="flex items-start gap-2">
                         <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>10K Starting GnoAI Credits</span>
+                        <span>10K Starting RealmAI Credits</span>
                       </div>
                       <div className="flex items-start gap-2">
                         <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
@@ -575,15 +575,15 @@ export default function PlanCreditsModal({
                         </div>
                       </div>
                       <a
-                        href={`https://gnoscan.io/accounts/${GNOFORGE_TREASURY_ADDRESS}?chainId=onyx-1`}
+                        href={`https://gnoscan.io/accounts/${REALMFORGE_TREASURY_ADDRESS}?chainId=onyx-1`}
                         target="_blank"
                         rel="noreferrer"
-                        title={`Owner Treasury Address: ${GNOFORGE_TREASURY_ADDRESS}`}
+                        title={`Owner Treasury Address: ${REALMFORGE_TREASURY_ADDRESS}`}
                         className="px-2.5 py-1 rounded-lg bg-[#0D1322] hover:bg-slate-800 border border-slate-700/90 text-[10.5px] font-mono text-emerald-300 flex items-center gap-1.5 transition"
                       >
                         <Wallet className="w-3 h-3 text-cyan-400 shrink-0" />
                         <span>
-                          Treasury: {GNOFORGE_TREASURY_ADDRESS.slice(0, 7)}…{GNOFORGE_TREASURY_ADDRESS.slice(-5)}
+                          Treasury: {REALMFORGE_TREASURY_ADDRESS.slice(0, 7)}…{REALMFORGE_TREASURY_ADDRESS.slice(-5)}
                         </span>
                         {treasuryGnot !== null && (
                           <span className="text-amber-300 font-bold">({treasuryGnot} GNOT)</span>
@@ -665,7 +665,7 @@ export default function PlanCreditsModal({
 
                         <div className="p-4 rounded-xl bg-gradient-to-br from-[#1C2A4D] via-[#282154] to-[#17253E] border border-indigo-400/35 shadow-inner space-y-2">
                           <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
-                            <Zap className="w-3 h-3" /> GNOAI CREDITS BOOST
+                            <Zap className="w-3 h-3" /> REALMAI CREDITS BOOST
                           </div>
                           <div className="text-3xl font-extrabold bg-gradient-to-r from-sky-300 via-indigo-300 to-violet-300 bg-clip-text text-transparent">
                             +{formatCredits(activePaid.credits)}
@@ -845,7 +845,7 @@ export default function PlanCreditsModal({
                   <div className="p-6 text-center text-xs text-slate-400 space-y-1.5">
                     <div>No AI credit usage logged yet for this session.</div>
                     <div className="text-[11px] text-slate-500">
-                      Run a GnoAI prompt, AI Security Audit, Token Studio launch, or Realm Deploy to see live deductions & progress bars here!
+                      Run a RealmAI prompt, AI Security Audit, Token Studio launch, or Realm Deploy to see live deductions & progress bars here!
                     </div>
                   </div>
                 ) : (

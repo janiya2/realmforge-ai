@@ -46,8 +46,8 @@ export default function IdePreloader({ ready, statusText }: IdePreloaderProps) {
 
         <div className="relative w-16 h-16 rounded-2xl overflow-hidden border border-cyan-400/40 shadow-[0_0_32px_rgba(34,211,238,0.22)] bg-[#0D1322]">
           <Image
-            src="/gnoforge-logo.png"
-            alt="GnoForge AI IDE"
+            src="/realmforge-logo.png"
+            alt="RealmForge AI IDE"
             width={64}
             height={64}
             priority
@@ -57,7 +57,7 @@ export default function IdePreloader({ ready, statusText }: IdePreloaderProps) {
 
         <div className="space-y-1">
           <div className="text-lg font-bold tracking-tight bg-gradient-to-r from-white via-cyan-100 to-cyan-300 bg-clip-text text-transparent">
-            GnoForge Web3
+            RealmForge Web3
           </div>
           <div className="text-xs text-slate-400 font-medium">
             {statusText || "Loading..."}
