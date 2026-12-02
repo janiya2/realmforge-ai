@@ -1,0 +1,2002 @@
+"use client";
+
+import React from "react";
+import TopBar, { type RailTab } from "@/components/TopBar";
+import ActivityRail from "@/components/ActivityRail";
+import LeftDrawer from "@/components/LeftDrawer";
+import CodeEditorPane from "@/components/CodeEditorPane";
+import BottomTerminal, { type TerminalEntry } from "@/components/BottomTerminal";
+import AiAssistantPanel, { type ChatMessage } from "@/components/AiAssistantPanel";
+import IdePreloader from "@/components/IdePreloader";
+import Web3LoginModal from "@/components/Web3LoginModal";
+import PlanCreditsModal, { type PlanUpgradeReceipt } from "@/components/PlanCreditsModal";
+import {
+  INITIAL_WORKSPACE_FILES,
+  buildCustomGrc20Template,
+  type WorkspaceFile,
+} from "@/lib/templates";
+import {
+  DEFAULT_FACTORY_REALM,
+  DEFAULT_REGISTRY_REALM,
+  evaluateGnoExpression,
+  fetchGnoBalance,
+  fetchGnoChainStatus,
+  fetchGnoFileContent,
+  fetchGnoRender,
+  inspectGnoRealm,
+  type GnoRealmInspection,
+} from "@/lib/gno-rpc";
+import {
+  callGnoRealmFunction,
+  connectAdenaWallet,
+  deployGnoPackage,
+  formatGnot,
+  isAdenaInstalled,
+  parseUgnotFromCoins,
+  sendUgnotTransfer,
+  tryGetSilentAdenaAccount,
+} from "@/lib/adena";
+import {
+  getErrorMessage,
+  runStaticGnoAudit,
+  type AiAuditResult,
+  type AuditFinding,
+  type StaticAuditReport,
+} from "@/lib/gno-analyzer";
+import {
+  AI_CREDIT_COSTS,
+  DEFAULT_FREE_CREDITS,
+  GNOFORGE_TREASURY_ADDRESS,
+  PLAN_TIERS,
+  deriveChatTitle,
+  loadWalletVault,
+  parseImportedWalletVault,
+  saveWalletVault,
+  syncOnChainPortfolio,
+  type AiChatSession,
+  type CreditActionKind,
+  type CreditSpendKind,
+  type CreditUsageEntry,
+  type OnChainPortfolio,
+  type PlanTierId,
+  type WalletActivityEntry,
+  type WalletVaultData,
+} from "@/lib/wallet-vault";
+
+const DEFAULT_LEFT_WIDTH = 320;
+const DEFAULT_RIGHT_WIDTH = 370;
+const DEFAULT_BOTTOM_HEIGHT = 208;
+
+function nowTime(): string {
+  return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export default function GnoForgeIdePage() {
+  // Layout visibility state
+  const [activeTab, setActiveTab] = React.useState<RailTab>("files");
+  const [showLeft, setShowLeft] = React.useState(true);
+  const [showBottom, setShowBottom] = React.useState(true);
+  const [showRight, setShowRight] = React.useState(true);
+
+  // Chain status & Adena wallet state
+  const [chainNetwork, setChainNetwork] = React.useState("onyx-1");
+  const [blockHeight, setBlockHeight] = React.useState("0");
+  const [walletAddress, setWalletAddress] = React.useState<string | null>(null);
+  const [walletGnot, setWalletGnot] = React.useState("0.00");
+  const [walletLoading, setWalletLoading] = React.useState(false);
+
+  // Workspace files + folders + Monaco tabs (persisted cleanly in localStorage)
+  const [files, setFiles] = React.useState<WorkspaceFile[]>(INITIAL_WORKSPACE_FILES);
+  const [customFolders, setCustomFolders] = React.useState<string[]>([
+    "realms",
+    "realms/gnoforge",
+    "realms/escrow",
+    "realms/voting",
+    "tokens",
+    "tests",
+  ]);
+  const [openTabIds, setOpenTabIds] = React.useState<string[]>(["gnoforge-realm", "lanka-coin"]);
+  const [activeFileId, setActiveFileId] = React.useState<string>("gnoforge-realm");
+
+  // Terminal logs & vm/qrender viewer
+  const [logs, setLogs] = React.useState<TerminalEntry[]>([
+    {
+      id: "boot-1",
+      time: nowTime(),
+      level: "info",
+      message: "GnoForge AI Remix IDE initialized for Gno.land Onyx-1 Testnet (v0.9).",
+    },
+  ]);
+  const [renderedTitle, setRenderedTitle] = React.useState(DEFAULT_FACTORY_REALM);
+  const [renderedMarkdown, setRenderedMarkdown] = React.useState("");
+
+  // Inspector & Token Studio state
+  const [inspectPath, setInspectPath] = React.useState(DEFAULT_FACTORY_REALM);
+  const [inspectLoading, setInspectLoading] = React.useState(false);
+  const [inspection, setInspection] = React.useState<GnoRealmInspection | null>(null);
+  const [factoryRenderText, setFactoryRenderText] = React.useState("");
+  const [registryRealm, setRegistryRealm] = React.useState(DEFAULT_REGISTRY_REALM);
+  const [coreRealmDeployed, setCoreRealmDeployed] = React.useState(false);
+
+  // Security Audit state
+  const [staticAudit, setStaticAudit] = React.useState<StaticAuditReport | null>(null);
+  const [aiAuditResult, setAiAuditResult] = React.useState<AiAuditResult | null>(null);
+  const [auditLoading, setAuditLoading] = React.useState(false);
+
+  // AI Assistant & Per-Wallet Vault state
+  const [chatSessions, setChatSessions] = React.useState<AiChatSession[]>([]);
+  const [activeChatId, setActiveChatId] = React.useState<string | null>(null);
+  const messages = React.useMemo(
+    () => chatSessions.find((s) => s.id === activeChatId)?.messages || [],
+    [chatSessions, activeChatId]
+  );
+  const [leftWidth, setLeftWidth] = React.useState(DEFAULT_LEFT_WIDTH);
+  const [rightWidth, setRightWidth] = React.useState(DEFAULT_RIGHT_WIDTH);
+  const [bottomHeight, setBottomHeight] = React.useState(DEFAULT_BOTTOM_HEIGHT);
+  const [resizingPanel, setResizingPanel] = React.useState<"left" | "right" | "bottom" | null>(null);
+  const [aiLoading, setAiLoading] = React.useState(false);
+  const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const [ideBootReady, setIdeBootReady] = React.useState(false);
+  const [bootStatus, setBootStatus] = React.useState("Connecting Onyx-1 RPC...");
+  const [activities, setActivities] = React.useState<WalletActivityEntry[]>([]);
+  const [portfolio, setPortfolio] = React.useState<OnChainPortfolio | null>(null);
+  const [portfolioLoading, setPortfolioLoading] = React.useState(false);
+  const [planTier, setPlanTier] = React.useState<PlanTierId>("free");
+  const [aiCredits, setAiCredits] = React.useState<number>(DEFAULT_FREE_CREDITS);
+  const [creditBudget, setCreditBudget] = React.useState<number>(DEFAULT_FREE_CREDITS);
+  const [creditHistory, setCreditHistory] = React.useState<CreditUsageEntry[]>([]);
+  const [showLoginModal, setShowLoginModal] = React.useState(false);
+  const [showPlanModal, setShowPlanModal] = React.useState(false);
+  const [planModalView, setPlanModalView] = React.useState<"plans" | "usage">("plans");
+  const [upgradingPlan, setUpgradingPlan] = React.useState(false);
+  const [upgradeReceipt, setUpgradeReceipt] = React.useState<PlanUpgradeReceipt | null>(null);
+  const loadedWalletRef = React.useRef<string | null>(null);
+  const creditStateRef = React.useRef({ remaining: DEFAULT_FREE_CREDITS, budget: DEFAULT_FREE_CREDITS });
+  creditStateRef.current = { remaining: aiCredits, budget: creditBudget };
+
+  const openPlanModal = React.useCallback((view: "plans" | "usage" = "plans") => {
+    setUpgradeReceipt(null);
+    setPlanModalView(view);
+    setShowPlanModal(true);
+  }, []);
+
+  const activeFile = files.find((f) => f.id === activeFileId) || files[0];
+
+  const appendLog = React.useCallback(
+    (level: TerminalEntry["level"], message: string, txHash?: string) => {
+      setLogs((prev) => [
+        ...prev.slice(-80),
+        { id: `${Date.now()}-${Math.random()}`, time: nowTime(), level, message, txHash },
+      ]);
+    },
+    []
+  );
+
+  const recordActivity = React.useCallback(
+    (entry: Omit<WalletActivityEntry, "id" | "timestamp">) => {
+      setActivities((prev) => [
+        {
+          ...entry,
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+        },
+        ...prev.slice(0, 99),
+      ]);
+    },
+    []
+  );
+
+  const refreshPortfolio = React.useCallback(
+    async (addrOverride?: string, extraRealms: string[] = []) => {
+      const targetAddr = addrOverride || walletAddress;
+      if (!targetAddr) return;
+      setPortfolioLoading(true);
+      try {
+        const res = await syncOnChainPortfolio(targetAddr, [registryRealm, ...extraRealms]);
+        setPortfolio(res);
+      } catch {
+        // non-blocking telemetry sync
+      } finally {
+        setPortfolioLoading(false);
+      }
+    },
+    [walletAddress, registryRealm]
+  );
+
+  // Hydrate anonymous drafts from localStorage and fetch Onyx-1 status + live grc20factory
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("gnoforge_workspace_v2");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) setFiles(parsed);
+      }
+      const savedFolders = localStorage.getItem("gnoforge_folders_v1");
+      if (savedFolders) {
+        const parsedDirs = JSON.parse(savedFolders);
+        if (Array.isArray(parsedDirs)) setCustomFolders(parsedDirs);
+      }
+      const savedReg = localStorage.getItem("gnoforge_registry_realm");
+      if (savedReg && savedReg.trim()) setRegistryRealm(savedReg.trim());
+
+      const savedLayout = localStorage.getItem("gnoforge_layout_v1");
+      if (savedLayout) {
+        const parsedLayout = JSON.parse(savedLayout) as Partial<{
+          leftWidth: number;
+          rightWidth: number;
+          bottomHeight: number;
+        }>;
+        if (typeof parsedLayout.leftWidth === "number") {
+          setLeftWidth(Math.min(540, Math.max(240, parsedLayout.leftWidth)));
+        }
+        if (typeof parsedLayout.rightWidth === "number") {
+          setRightWidth(Math.min(640, Math.max(260, parsedLayout.rightWidth)));
+        }
+        if (typeof parsedLayout.bottomHeight === "number") {
+          setBottomHeight(Math.min(480, Math.max(105, parsedLayout.bottomHeight)));
+        }
+      }
+
+      if (!localStorage.getItem("gnoforge_last_wallet")) {
+        const savedGuestChats = localStorage.getItem("gnoforge_guest_chats_v1");
+        if (savedGuestChats) {
+          const parsedChats = JSON.parse(savedGuestChats) as Partial<{
+            chatSessions: AiChatSession[];
+            activeChatId: string | null;
+          }>;
+          if (Array.isArray(parsedChats.chatSessions)) {
+            setChatSessions(parsedChats.chatSessions);
+            setActiveChatId(parsedChats.activeChatId ?? parsedChats.chatSessions[0]?.id ?? null);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    fetchGnoChainStatus()
+      .then((s) => {
+        setChainNetwork(s.network);
+        setBlockHeight(s.latestBlockHeight);
+        appendLog("success", `Connected to ${s.network} RPC (Block #${Number(s.latestBlockHeight).toLocaleString()}).`);
+      })
+      .catch((err) => appendLog("warn", `Onyx status check skipped: ${getErrorMessage(err)}`))
+      .finally(() => {
+        setBootStatus("Loading Workspace...");
+        setIdeBootReady(true);
+      });
+
+    fetchGnoRender(DEFAULT_FACTORY_REALM)
+      .then((md) => {
+        setFactoryRenderText(md);
+        setRenderedMarkdown(md);
+      })
+      .catch(() => {});
+
+    const targetReg = localStorage.getItem("gnoforge_registry_realm") || DEFAULT_REGISTRY_REALM;
+    inspectGnoRealm(targetReg)
+      .then((insp) => {
+        if (insp.files?.length > 0) setCoreRealmDeployed(true);
+      })
+      .catch(() => setCoreRealmDeployed(false));
+  }, [appendLog]);
+
+  React.useEffect(() => {
+    if (walletAddress && loadedWalletRef.current === walletAddress) {
+      saveWalletVault({
+        version: 1,
+        walletAddress,
+        updatedAt: Date.now(),
+        planTier,
+        aiCredits,
+        creditBudget,
+        creditHistory,
+        files,
+        customFolders,
+        openTabIds,
+        activeFileId,
+        registryRealm,
+        messages,
+        chatSessions,
+        activeChatId,
+        activities,
+      });
+      return;
+    }
+    try {
+      localStorage.setItem("gnoforge_workspace_v2", JSON.stringify(files));
+      localStorage.setItem("gnoforge_folders_v1", JSON.stringify(customFolders));
+      localStorage.setItem(
+        "gnoforge_guest_chats_v1",
+        JSON.stringify({ chatSessions: chatSessions.slice(0, 30), activeChatId })
+      );
+    } catch {
+      // ignore quota
+    }
+  }, [
+    walletAddress,
+    planTier,
+    aiCredits,
+    creditBudget,
+    creditHistory,
+    files,
+    customFolders,
+    openTabIds,
+    activeFileId,
+    registryRealm,
+    messages,
+    chatSessions,
+    activeChatId,
+    activities,
+  ]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(
+        "gnoforge_layout_v1",
+        JSON.stringify({ leftWidth, rightWidth, bottomHeight })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftWidth, rightWidth, bottomHeight]);
+
+  const startPanelResize = React.useCallback(
+    (panel: "left" | "right" | "bottom", e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startLeft = leftWidth;
+      const startRight = rightWidth;
+      const startBottom = bottomHeight;
+      if (panel === "bottom" && !showBottom) {
+        setShowBottom(true);
+      }
+      setResizingPanel(panel);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = panel === "bottom" ? "row-resize" : "col-resize";
+
+      const handleMouseMove = (ev: MouseEvent) => {
+        if (panel === "left") {
+          const maxLeft = Math.min(540, Math.floor(window.innerWidth * 0.4));
+          setLeftWidth(Math.min(maxLeft, Math.max(240, startLeft + (ev.clientX - startX))));
+        } else if (panel === "right") {
+          const maxRight = Math.min(640, Math.floor(window.innerWidth * 0.48));
+          setRightWidth(Math.min(maxRight, Math.max(260, startRight + (startX - ev.clientX))));
+        } else {
+          const maxBottom = Math.min(500, Math.floor(window.innerHeight * 0.62));
+          setBottomHeight(Math.min(maxBottom, Math.max(105, startBottom + (startY - ev.clientY))));
+        }
+      };
+
+      const handleMouseUp = () => {
+        window.removeEventListener("mousemove", handleMouseMove);
+        window.removeEventListener("mouseup", handleMouseUp);
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+        setResizingPanel(null);
+      };
+
+      window.addEventListener("mousemove", handleMouseMove);
+      window.addEventListener("mouseup", handleMouseUp);
+    },
+    [leftWidth, rightWidth, bottomHeight, showBottom]
+  );
+
+  const handleSelectTab = (tab: RailTab) => {
+    if (showLeft && activeTab === tab) {
+      setShowLeft(false);
+    } else {
+      setActiveTab(tab);
+      setShowLeft(true);
+    }
+  };
+
+  const handleSelectFile = (id: string) => {
+    setActiveFileId(id);
+    if (!openTabIds.includes(id)) {
+      setOpenTabIds((prev) => [...prev, id]);
+    }
+  };
+
+  const handleCloseTab = (id: string) => {
+    setOpenTabIds((prev) => {
+      const next = prev.filter((x) => x !== id);
+      if (activeFileId === id && next.length > 0) {
+        setActiveFileId(next[next.length - 1]);
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateCode = (id: string, nextContent: string) => {
+    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, content: nextContent } : f)));
+  };
+
+  const handleCreateFileInFolder = (folderPath: string, rawName: string) => {
+    const cleanName = rawName.trim();
+    const hasExt = /\.(gno|toml|md|txt)$/i.test(cleanName);
+    const fileName = hasExt ? cleanName : `${cleanName}.gno`;
+    const cleanFolder = folderPath.replace(/^\/+|\/+$/g, "");
+    const fullPath = cleanFolder ? `${cleanFolder}/${fileName}` : fileName;
+    const pkg = fileName.replace(/\.[^.]+$/, "").replace(/[^a-z0-9_]/gi, "_").toLowerCase() || "custom";
+    const newId = `custom-${Date.now()}`;
+    const lang: WorkspaceFile["language"] = fileName.endsWith(".toml")
+      ? "toml"
+      : fileName.endsWith(".md")
+      ? "markdown"
+      : "go";
+
+    const starterContent =
+      lang === "toml"
+        ? `module = "gno.land/r/${walletAddress || "g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp"}/${cleanFolder.split("/").pop() || "custom"}"\ngno = "0.9"\n`
+        : lang === "markdown"
+        ? `# ${fileName}\n\nDocument your Gno.land contract notes here.\n`
+        : `package ${pkg}\n\nimport (\n\t"gno.land/p/nt/ufmt/v0"\n)\n\nfunc Greet(cur realm, name string) string {\n\tcaller := cur.Previous().Address()\n\treturn ufmt.Sprintf("Hello %s from %s!", name, caller.String())\n}\n\nfunc Render(path string) string {\n\treturn "# ${pkg} Realm\\nDeployed via GnoForge AI."\n}\n`;
+
+    const newFile: WorkspaceFile = {
+      id: newId,
+      path: fullPath,
+      name: fileName,
+      folder: cleanFolder,
+      language: lang,
+      content: starterContent,
+    };
+
+    if (cleanFolder) {
+      setCustomFolders((prev) => (prev.includes(cleanFolder) ? prev : [...prev, cleanFolder]));
+    }
+    setFiles((prev) => [...prev, newFile]);
+    handleSelectFile(newId);
+    appendLog("info", `Created workspace file ${fullPath}.`);
+  };
+
+  const handleCreateFolder = (folderPath: string) => {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    setCustomFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    appendLog("info", `Created folder ${clean}/`);
+  };
+
+  const handleRenameFile = (id: string, rawNewName: string) => {
+    const clean = rawNewName.trim();
+    if (!clean) return;
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (f.id !== id) return f;
+        const lang: WorkspaceFile["language"] = clean.endsWith(".toml")
+          ? "toml"
+          : clean.endsWith(".md")
+          ? "markdown"
+          : "go";
+        return {
+          ...f,
+          name: clean,
+          path: f.folder ? `${f.folder}/${clean}` : clean,
+          language: lang,
+        };
+      })
+    );
+  };
+
+  const handleDeleteFile = (id: string) => {
+    setFiles((prev) => {
+      if (prev.length <= 1) return prev;
+      const remaining = prev.filter((f) => f.id !== id);
+      if (activeFileId === id && remaining.length > 0) {
+        setActiveFileId(remaining[0].id);
+      }
+      return remaining;
+    });
+    setOpenTabIds((prev) => prev.filter((x) => x !== id));
+  };
+
+  const handleDeleteFolder = (folderPath: string) => {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    const prefix = `${clean}/`;
+    setCustomFolders((prev) => prev.filter((d) => d !== clean && !d.startsWith(prefix)));
+    setFiles((prev) => {
+      const remaining = prev.filter((f) => f.folder !== clean && !f.folder.startsWith(prefix));
+      if (remaining.length === 0) return prev;
+      if (!remaining.some((f) => f.id === activeFileId)) {
+        setActiveFileId(remaining[0].id);
+      }
+      setOpenTabIds((tabs) => tabs.filter((t) => remaining.some((r) => r.id === t)));
+      return remaining;
+    });
+  };
+
+  const handleResetWorkspace = () => {
+    setFiles(INITIAL_WORKSPACE_FILES);
+    setCustomFolders(["realms", "realms/gnoforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
+    setOpenTabIds(["gnoforge-realm", "lanka-coin"]);
+    setActiveFileId("gnoforge-realm");
+    appendLog("info", "Reset workspace to default GnoForge structure.");
+  };
+
+  const handleDownloadActiveFile = () => {
+    if (!activeFile) return;
+    const blob = new Blob([activeFile.content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = activeFile.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const draftSnapshotRef = React.useRef({
+    planTier,
+    aiCredits,
+    creditBudget,
+    creditHistory,
+    files,
+    customFolders,
+    openTabIds,
+    activeFileId,
+    registryRealm,
+    messages,
+    chatSessions,
+    activeChatId,
+  });
+  draftSnapshotRef.current = {
+    planTier,
+    aiCredits,
+    creditBudget,
+    creditHistory,
+    files,
+    customFolders,
+    openTabIds,
+    activeFileId,
+    registryRealm,
+    messages,
+    chatSessions,
+    activeChatId,
+  };
+
+  const buildCurrentVaultSnapshot = (addr: string): WalletVaultData => ({
+    version: 1,
+    walletAddress: addr,
+    updatedAt: Date.now(),
+    planTier,
+    aiCredits,
+    creditBudget,
+    creditHistory,
+    files,
+    customFolders,
+    openTabIds,
+    activeFileId,
+    registryRealm,
+    messages,
+    chatSessions,
+    activeChatId,
+    activities,
+  });
+
+  const applyVaultState = React.useCallback((v: WalletVaultData) => {
+    setFiles(v.files);
+    setCustomFolders(v.customFolders);
+    setOpenTabIds(v.openTabIds.length > 0 ? v.openTabIds : v.files.slice(0, 2).map((f) => f.id));
+    setActiveFileId(v.activeFileId || v.files[0]?.id || "");
+    setRegistryRealm(v.registryRealm);
+    const sessions = Array.isArray(v.chatSessions) ? v.chatSessions : [];
+    setChatSessions(sessions);
+    setActiveChatId(v.activeChatId !== undefined ? v.activeChatId : sessions[0]?.id || null);
+    setActivities(v.activities);
+    setPlanTier(v.planTier || "free");
+    const nextCredits = typeof v.aiCredits === "number" ? v.aiCredits : DEFAULT_FREE_CREDITS;
+    const nextBudget =
+      typeof v.creditBudget === "number" && v.creditBudget >= nextCredits
+        ? v.creditBudget
+        : Math.max(DEFAULT_FREE_CREDITS, nextCredits);
+    setAiCredits(nextCredits);
+    setCreditBudget(nextBudget);
+    setCreditHistory(Array.isArray(v.creditHistory) ? v.creditHistory : []);
+  }, []);
+
+  // Wallet handlers
+  const handleRefreshWallet = React.useCallback(
+    async (addrOverride?: string) => {
+      const addr = addrOverride || walletAddress;
+      if (!addr) return;
+      setWalletLoading(true);
+      try {
+        const bal = await fetchGnoBalance(addr);
+        setWalletGnot(bal.gnotFormatted);
+        try {
+          localStorage.setItem("gnoforge_last_wallet_gnot", bal.gnotFormatted);
+        } catch {
+          // ignore storage errors
+        }
+        appendLog("info", `Synced Onyx balance for ${addr}: ${bal.gnotFormatted} GNOT.`);
+      } catch (err: unknown) {
+        appendLog("warn", `Balance refresh warning: ${getErrorMessage(err)}`);
+      } finally {
+        setWalletLoading(false);
+      }
+    },
+    [walletAddress, appendLog]
+  );
+
+  const activateWalletSession = React.useCallback(
+    async (addr: string, localBal: string) => {
+      try {
+        localStorage.setItem("gnoforge_last_wallet", addr);
+      } catch {
+        // ignore storage errors
+      }
+
+      const existingVault = loadWalletVault(addr);
+      const personalCore = `gno.land/r/${addr}/gnoforge`;
+      if (existingVault) {
+        loadedWalletRef.current = addr;
+        applyVaultState({
+          ...existingVault,
+          registryRealm: existingVault.registryRealm?.trim() || personalCore,
+        });
+        appendLog(
+          "info",
+          `Restored Wallet Vault for ${addr.slice(0, 6)}…${addr.slice(-4)} (${existingVault.activities.length} tx logs, ${existingVault.messages.length} AI msgs).`
+        );
+      } else {
+        const snap = draftSnapshotRef.current;
+        const targetReg =
+          snap.registryRealm === DEFAULT_REGISTRY_REALM ? personalCore : snap.registryRealm;
+        const initialVault: WalletVaultData = {
+          version: 1,
+          walletAddress: addr,
+          updatedAt: Date.now(),
+          planTier: snap.planTier,
+          aiCredits: snap.aiCredits,
+          creditBudget: snap.creditBudget,
+          creditHistory: snap.creditHistory,
+          files: snap.files,
+          customFolders: snap.customFolders,
+          openTabIds: snap.openTabIds,
+          activeFileId: snap.activeFileId,
+          registryRealm: targetReg,
+          messages: snap.messages,
+          chatSessions: snap.chatSessions,
+          activeChatId: snap.activeChatId,
+          activities: [],
+        };
+        saveWalletVault(initialVault);
+        loadedWalletRef.current = addr;
+        setRegistryRealm(targetReg);
+        setActivities([]);
+      }
+
+      setWalletAddress(addr);
+      setWalletGnot(localBal);
+      try {
+        localStorage.setItem("gnoforge_last_wallet_gnot", localBal);
+      } catch {
+        // ignore storage errors
+      }
+      await handleRefreshWallet(addr);
+
+      const effectiveReg = existingVault?.registryRealm || personalCore;
+      inspectGnoRealm(effectiveReg)
+        .then((insp) => {
+          if (insp.files?.length > 0) {
+            setCoreRealmDeployed(true);
+            setInspection(insp);
+            setInspectPath(effectiveReg);
+          }
+        })
+        .catch(() => setCoreRealmDeployed(false));
+
+      void refreshPortfolio(addr, [effectiveReg]);
+    },
+    [appendLog, applyVaultState, handleRefreshWallet, refreshPortfolio]
+  );
+
+  const sessionBootAttemptedRef = React.useRef(false);
+
+  // Persistent Web3 session restore on reload — never auto-logs out if Adena idle-locked or injects late
+  React.useEffect(() => {
+    if (sessionBootAttemptedRef.current) return;
+    sessionBootAttemptedRef.current = true;
+
+    let lastAddr = "";
+    let cachedBal = "0.00";
+    try {
+      lastAddr = localStorage.getItem("gnoforge_last_wallet") || "";
+      cachedBal = localStorage.getItem("gnoforge_last_wallet_gnot") || "0.00";
+    } catch {
+      lastAddr = "";
+    }
+    if (!lastAddr) return;
+
+    void activateWalletSession(lastAddr, cachedBal);
+
+    let cancelled = false;
+    const syncWithAdenaExtension = async (delayMs: number) => {
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (cancelled) return false;
+      const acc = await tryGetSilentAdenaAccount(2000);
+      if (cancelled || !acc?.address) return false;
+      if (acc.address !== loadedWalletRef.current) {
+        const bal = formatGnot(parseUgnotFromCoins(acc.coins));
+        await activateWalletSession(acc.address, bal);
+      }
+      return true;
+    };
+
+    void (async () => {
+      const ok = await syncWithAdenaExtension(350);
+      if (!ok && !cancelled) {
+        await syncWithAdenaExtension(1200);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activateWalletSession]);
+
+  const handleConnectWallet = async () => {
+    if (!isAdenaInstalled()) {
+      appendLog("warn", "Adena Wallet extension not found in this browser. Opening https://adena.app (or open GnoForge in Chrome if Adena is installed there).");
+      window.open("https://adena.app", "_blank");
+      return;
+    }
+    setWalletLoading(true);
+    try {
+      const acc = await connectAdenaWallet();
+      const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
+      appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
+      await activateWalletSession(acc.address, localBal);
+    } catch (err: unknown) {
+      appendLog("error", `Adena connect error: ${getErrorMessage(err)}`);
+    } finally {
+      setWalletLoading(false);
+    }
+  };
+
+  const handleDisconnectWallet = () => {
+    if (walletAddress && loadedWalletRef.current === walletAddress) {
+      saveWalletVault(buildCurrentVaultSnapshot(walletAddress));
+    }
+    loadedWalletRef.current = null;
+    try {
+      localStorage.removeItem("gnoforge_last_wallet");
+      localStorage.removeItem("gnoforge_last_wallet_gnot");
+    } catch {
+      // ignore storage errors
+    }
+    setWalletAddress(null);
+    setWalletGnot("0.00");
+    setPortfolio(null);
+    setActivities([]);
+    setChatSessions([]);
+    setActiveChatId(null);
+    setRegistryRealm(DEFAULT_REGISTRY_REALM);
+    setPlanTier("free");
+    setAiCredits(DEFAULT_FREE_CREDITS);
+    setCreditBudget(DEFAULT_FREE_CREDITS);
+    setCreditHistory([]);
+    setFiles(INITIAL_WORKSPACE_FILES);
+    setCustomFolders(["realms", "realms/gnoforge", "realms/escrow", "realms/voting", "tokens", "tests"]);
+    setOpenTabIds(["gnoforge-realm", "lanka-coin"]);
+    setActiveFileId("gnoforge-realm");
+    appendLog("info", "Disconnected Adena Wallet & locked per-wallet Vault.");
+  };
+
+  const handleExportVault = () => {
+    if (!walletAddress) return;
+    const payload = buildCurrentVaultSnapshot(walletAddress);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gnoforge-vault-${walletAddress.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    appendLog("success", `Exported portable Wallet Vault backup (${activities.length} tx logs, ${messages.length} AI messages).`);
+  };
+
+  const handleImportVaultFile = (file: File) => {
+    if (!walletAddress) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const imported = parseImportedWalletVault(String(reader.result || ""), walletAddress);
+        saveWalletVault(imported);
+        applyVaultState(imported);
+        appendLog("success", `Imported Wallet Vault (${imported.activities.length} tx logs, ${imported.messages.length} AI chats).`);
+      } catch (err: unknown) {
+        appendLog("error", `Vault import failed: ${getErrorMessage(err)}`);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // Explorer & ABI inspect
+  const handleRunInspect = async (pathOverride?: string) => {
+    const target = (pathOverride || inspectPath).trim();
+    if (!target) return;
+    if (activeTab === "history") {
+      setActiveTab("explore");
+    }
+    setInspectPath(target);
+    setInspectLoading(true);
+    appendLog("info", `Querying Onyx-1 ABCI (vm/qfile, vm/qfuncs, vm/qrender) for ${target}...`);
+    try {
+      const data = await inspectGnoRealm(target);
+      setInspection(data);
+      setRenderedTitle(data.realmPath);
+      setRenderedMarkdown(data.rendered || "(Realm has no Render output)");
+      appendLog(
+        "success",
+        `Loaded ${data.files.length} file(s) & ${data.funcs.length} function signatures from ${data.realmPath}.`
+      );
+    } catch (err: unknown) {
+      appendLog("error", `Inspection failed: ${getErrorMessage(err)}`);
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const handleImportRemoteFile = async (fileName: string, realmPath: string) => {
+    try {
+      const content = await fetchGnoFileContent(`${realmPath}/${fileName}`);
+      const id = `remote-${realmPath.replace(/\//g, "-")}-${fileName}`;
+      const existing = files.find((f) => f.id === id);
+      if (existing) {
+        handleUpdateCode(id, content);
+        handleSelectFile(id);
+      } else {
+        const newFile: WorkspaceFile = {
+          id,
+          path: `${realmPath}/${fileName}`,
+          name: fileName,
+          folder: realmPath,
+          language: fileName.endsWith(".toml") ? "toml" : "go",
+          content,
+          pkgPath: realmPath,
+        };
+        setFiles((prev) => [newFile, ...prev]);
+        handleSelectFile(id);
+      }
+      appendLog("success", `Imported ${fileName} straight from ${realmPath} on Onyx-1.`);
+    } catch (err: unknown) {
+      appendLog("error", `Import failed: ${getErrorMessage(err)}`);
+    }
+  };
+
+  const handleEvalExpression = async (pkgPath: string, expr: string): Promise<string> => {
+    try {
+      const result = await evaluateGnoExpression(pkgPath, expr);
+      appendLog("success", `vm/qeval ${pkgPath}.${expr} → ${result || "(empty)"}`);
+      return result || "(no output)";
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
+      appendLog("error", `vm/qeval error: ${msg}`);
+      return `Error: ${msg}`;
+    }
+  };
+
+  // Audits
+  const handleRunStaticAudit = async () => {
+    if (!activeFile) return;
+    const report = await runStaticGnoAudit(activeFile.content, activeFile.name);
+    setStaticAudit(report);
+    setAiAuditResult(null);
+    setActiveTab("audit");
+    setShowLeft(true);
+    appendLog(
+      report.score >= 85 ? "success" : "warn",
+      `Static Check (${activeFile.name}): ${report.score}/100 (${report.badge}) | ${report.sha256}`
+    );
+  };
+
+  const recordCreditEvent = (
+    action: CreditActionKind,
+    label: string,
+    delta: number,
+    budgetDelta = 0,
+    fileName?: string
+  ) => {
+    const cur = creditStateRef.current;
+    const nextBudget = Math.max(DEFAULT_FREE_CREDITS, cur.budget + budgetDelta);
+    const nextRemaining = Math.max(0, cur.remaining + delta);
+    creditStateRef.current = { remaining: nextRemaining, budget: nextBudget };
+    setAiCredits(nextRemaining);
+    setCreditBudget(nextBudget);
+    setCreditHistory((prev) => [
+      {
+        id: `cred-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        action,
+        label,
+        fileName,
+        delta,
+        balanceAfter: nextRemaining,
+        budgetAfter: nextBudget,
+        timestamp: Date.now(),
+      },
+      ...prev.slice(0, 119),
+    ]);
+  };
+
+  const hasEnoughCredits = (mode: CreditSpendKind): boolean => {
+    const cost = AI_CREDIT_COSTS[mode];
+    if (creditStateRef.current.remaining < cost) {
+      appendLog(
+        "warn",
+        `Insufficient GnoForge credits (${creditStateRef.current.remaining.toLocaleString()} left, need ${cost}). Open Account / Plan & Credits to boost!`
+      );
+      openPlanModal("plans");
+      return false;
+    }
+    return true;
+  };
+
+  const consumeAiCredits = (
+    mode: CreditSpendKind,
+    label: string,
+    fileName?: string
+  ): boolean => {
+    if (!hasEnoughCredits(mode)) return false;
+    recordCreditEvent(mode, label, -AI_CREDIT_COSTS[mode], 0, fileName);
+    return true;
+  };
+
+  const handleRunAiAudit = async () => {
+    if (!activeFile) return;
+    if (!consumeAiCredits("audit", "AI Security Audit", activeFile.name)) return;
+    setAuditLoading(true);
+    setActiveTab("audit");
+    setShowLeft(true);
+    const report = await runStaticGnoAudit(activeFile.content, activeFile.name);
+    setStaticAudit(report);
+    appendLog("info", `Running GnoAI deep security & determinism audit on ${activeFile.name}...`);
+    try {
+      const res = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "audit",
+          fileName: activeFile.name,
+          code: activeFile.content,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.audit) {
+        setAiAuditResult(data.audit);
+        appendLog(
+          "success",
+          `AI Audit completed (${data.provider}): Score ${data.audit.score}/100 — ${data.audit.summary}`
+        );
+      }
+    } catch (err: unknown) {
+      recordCreditEvent("boost", "Refund (AI Audit Failed)", AI_CREDIT_COSTS.audit, 0, activeFile.name);
+      appendLog("error", `AI Audit error (credits refunded): ${getErrorMessage(err)}`);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const requireWalletOrConnect = async (): Promise<string | null> => {
+    if (!isAdenaInstalled()) {
+      appendLog("warn", "Please install and unlock Adena Wallet first.");
+      return null;
+    }
+    if (walletAddress) {
+      // Check if Adena is unlocked; if Adena auto-locked while idle, prompt unlock cleanly before signing
+      const silent = await tryGetSilentAdenaAccount(1500);
+      if (silent?.address) {
+        if (silent.address !== walletAddress) {
+          const bal = formatGnot(parseUgnotFromCoins(silent.coins));
+          await activateWalletSession(silent.address, bal);
+          return silent.address;
+        }
+        return walletAddress;
+      }
+    }
+    try {
+      const acc = await connectAdenaWallet();
+      const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
+      await activateWalletSession(acc.address, localBal);
+      return acc.address;
+    } catch (err: unknown) {
+      appendLog("error", `Wallet required: ${getErrorMessage(err)}`);
+      return null;
+    }
+  };
+
+  const finalizeWalletTx = async (
+    addr: string,
+    entry: Omit<WalletActivityEntry, "id" | "timestamp">,
+    extraRealms: string[] = []
+  ) => {
+    recordActivity(entry);
+    await handleRefreshWallet(addr);
+    void refreshPortfolio(addr, extraRealms);
+  };
+
+  const handleUpgradePlanOnChain = async (tierId: PlanTierId) => {
+    const meta = PLAN_TIERS[tierId];
+    if (tierId === "free" || meta.ugnotCost <= 0) {
+      setPlanTier("free");
+      setShowPlanModal(false);
+      return;
+    }
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    setUpgradingPlan(true);
+    appendLog(
+      "info",
+      `Sending ${meta.gnotCost} GNOT to Owner Treasury (${GNOFORGE_TREASURY_ADDRESS.slice(0, 8)}…${GNOFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
+    );
+    try {
+      const { txHash } = await sendUgnotTransfer({
+        fromAddress: addr,
+        toAddress: GNOFORGE_TREASURY_ADDRESS,
+        amountUgnot: meta.ugnotCost,
+        memo: `GnoForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
+      });
+      setPlanTier(tierId);
+      recordCreditEvent("boost", `${meta.name} Pass (Adena ${meta.gnotCost} GNOT)`, meta.credits, meta.credits);
+      await finalizeWalletTx(addr, {
+        kind: "plan",
+        title: `Upgraded to ${meta.name} Pass (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
+        subtitle: `Sent ${meta.gnotCost} GNOT → Treasury ${GNOFORGE_TREASURY_ADDRESS.slice(0, 8)}…${GNOFORGE_TREASURY_ADDRESS.slice(-5)}`,
+        txHash,
+      });
+      appendLog("tx", `${meta.name} Pass activated on Onyx-1! TxHash: ${txHash}`, txHash);
+      setUpgradeReceipt({
+        tierId,
+        tierName: meta.name,
+        creditsAdded: meta.credits,
+        newBalance: creditStateRef.current.remaining,
+        newBudget: creditStateRef.current.budget,
+        gnotPaid: meta.gnotCost,
+        txHash,
+      });
+      setShowPlanModal(true);
+    } catch (err: unknown) {
+      appendLog("error", `Plan upgrade failed: ${getErrorMessage(err)}`);
+    } finally {
+      setUpgradingPlan(false);
+    }
+  };
+
+  const handleClaimFreeBoost = (tierId: PlanTierId) => {
+    const meta = PLAN_TIERS[tierId];
+    setPlanTier(tierId);
+    recordCreditEvent("boost", `Hackathon Pass: ${meta.name}`, meta.credits, meta.credits);
+    if (walletAddress) {
+      recordActivity({
+        kind: "plan",
+        title: `Hackathon Pass: ${meta.name} (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
+        subtitle: "Instant Testnet Boost saved in Wallet Vault",
+      });
+    }
+    appendLog("success", `Activated ${meta.name} Pass (+${meta.credits.toLocaleString()} GnoAI Credits)!`);
+    setUpgradeReceipt({
+      tierId,
+      tierName: meta.name,
+      creditsAdded: meta.credits,
+      newBalance: creditStateRef.current.remaining,
+      newBudget: creditStateRef.current.budget,
+      gnotPaid: 0,
+      isHackathonPass: true,
+    });
+    setShowPlanModal(true);
+  };
+
+  const handleStampAuditOnChain = async (stampUgnot: number) => {
+    const addr = await requireWalletOrConnect();
+    if (!addr || !activeFile) return;
+    const report = staticAudit || (await runStaticGnoAudit(activeFile.content));
+    const score = Number(aiAuditResult?.score ?? report.score);
+    const badge = score >= 85 ? "VERIFIED_SECURE" : score >= 65 ? "REVIEW_RECOMMENDED" : "HIGH_RISK";
+    const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
+    const targetPath = activeFile.pkgPath || `gno.land/r/${addr}/${activeFile.name.replace(/\.gno$/, "")}`;
+    const targetRegistry = registryRealm.trim() || `gno.land/r/${addr}/gnoforge`;
+
+    setBusyAction("stamp-audit");
+    appendLog("info", `Requesting Adena signature to publish SHA-256 Audit Certificate to ${targetRegistry}...`);
+    try {
+      const { txHash } = await callGnoRealmFunction({
+        caller: addr,
+        pkgPath: targetRegistry,
+        func: "PublishAudit",
+        args: [targetPath, report.sha256, String(score), badge, summary],
+        sendUgnot: stampUgnot,
+        memo: `GnoForge Audit Stamp: ${score}/100`,
+      });
+      appendLog("tx", `On-Chain Audit Certificate published! TxHash: ${txHash}`, txHash);
+      const md = await fetchGnoRender(targetRegistry);
+      setRenderedTitle(targetRegistry);
+      setRenderedMarkdown(md);
+      await finalizeWalletTx(
+        addr,
+        {
+          kind: "audit",
+          title: `Audit Stamped (${score}/100)`,
+          subtitle: `${targetPath} · ${badge}`,
+          realmPath: targetRegistry,
+          txHash,
+          score,
+        },
+        [targetRegistry]
+      );
+    } catch (err: unknown) {
+      appendLog("error", `Stamp transaction failed: ${getErrorMessage(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Token Studio Actions
+  const handleLaunchFactoryToken = async (opts: {
+    name: string;
+    symbol: string;
+    decimals: number;
+    supply: number;
+    faucet: number;
+  }) => {
+    const cleanSym = opts.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!cleanSym) {
+      appendLog("warn", "Enter a valid alphanumeric Token Symbol (e.g. FRGT).");
+      return;
+    }
+    if (!hasEnoughCredits("token_launch")) return;
+
+    // Pre-check live grc20factory symbols before opening Adena to avoid "token already exists"
+    try {
+      const latestMd = await fetchGnoRender(DEFAULT_FACTORY_REALM);
+      setFactoryRenderText(latestMd);
+      if (new RegExp(`grc20factory:${cleanSym}(?![A-Za-z0-9_])`, "i").test(latestMd)) {
+        appendLog(
+          "warn",
+          `$${cleanSym} already exists on ${DEFAULT_FACTORY_REALM}! Pick a new unique symbol or use Generate .gno & Deploy Standalone.`
+        );
+        return;
+      }
+    } catch {
+      // continue if render lookup briefly unavailable
+    }
+
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    setBusyAction("factory-token");
+    appendLog("info", `Calling ${DEFAULT_FACTORY_REALM}.New(${opts.name}, ${cleanSym}) via Adena...`);
+    try {
+      const { txHash } = await callGnoRealmFunction({
+        caller: addr,
+        pkgPath: DEFAULT_FACTORY_REALM,
+        func: "New",
+        args: [
+          opts.name,
+          cleanSym,
+          String(opts.decimals),
+          String(opts.supply),
+          String(opts.faucet),
+        ],
+        memo: `Launch GRC20 Token ${cleanSym} via GnoForge`,
+      });
+      recordCreditEvent(
+        "token_launch",
+        `Factory Token $${cleanSym}`,
+        -AI_CREDIT_COSTS.token_launch,
+        0,
+        "grc20factory"
+      );
+      appendLog(
+        "tx",
+        `Custom GRC20 Token $${cleanSym} launched live on Onyx-1 (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
+        txHash
+      );
+      const md = await fetchGnoRender(DEFAULT_FACTORY_REALM);
+      setFactoryRenderText(md);
+      setRenderedMarkdown(md);
+      await finalizeWalletTx(addr, {
+        kind: "token",
+        title: `Launched $${cleanSym}`,
+        subtitle: `${opts.name} (${opts.decimals} dec) via grc20factory`,
+        realmPath: DEFAULT_FACTORY_REALM,
+        symbol: cleanSym,
+        txHash,
+      });
+    } catch (err: unknown) {
+      appendLog("error", `Token launch failed: ${getErrorMessage(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateAndDeployToken = async (opts: {
+    name: string;
+    symbol: string;
+    decimals: number;
+    supply: number;
+    faucet: number;
+  }) => {
+    const cleanSym = opts.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "TOKEN";
+    if (!hasEnoughCredits("token_launch")) return;
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    const rawSlug = cleanSym.toLowerCase() || "customtoken";
+    const slug = /^[0-9]/.test(rawSlug) ? `t_${rawSlug}` : rawSlug;
+    const source = buildCustomGrc20Template({
+      name: opts.name,
+      symbol: cleanSym,
+      decimals: opts.decimals,
+      initialSupply: opts.supply,
+      faucetDrip: opts.faucet,
+      slug,
+    });
+    const newId = `token-${slug}-${Date.now()}`;
+    const pkgPath = `gno.land/r/${addr}/${slug}`;
+    setFiles((prev) => [
+      {
+        id: newId,
+        path: `tokens/${slug}.gno`,
+        name: `${slug}.gno`,
+        folder: "tokens",
+        language: "go",
+        content: source,
+        pkgPath,
+      },
+      ...prev,
+    ]);
+    handleSelectFile(newId);
+
+    try {
+      const existing = await inspectGnoRealm(pkgPath);
+      if (existing?.files?.length) {
+        setInspection(existing);
+        setInspectPath(pkgPath);
+        appendLog(
+          "warn",
+          `${pkgPath} already exists on onyx-1 — generated ${slug}.gno in editor and loaded its live functions.`
+        );
+        return;
+      }
+    } catch {
+      // 404 means standalone path is available to deploy
+    }
+
+    setBusyAction("standalone-token");
+    appendLog("info", `Generated ${slug}.gno and requesting Adena /vm.m_addpkg deploy at ${pkgPath}...`);
+    try {
+      const { txHash } = await deployGnoPackage({
+        creator: addr,
+        pkgName: slug,
+        pkgPath,
+        files: [
+          { name: "gnomod.toml", body: `module = "${pkgPath}"\ngno = "0.9"\n` },
+          { name: `${slug}.gno`, body: source },
+        ],
+        memo: `Deploy standalone GRC20 ${cleanSym} via GnoForge`,
+      });
+      recordCreditEvent(
+        "token_launch",
+        `Standalone Token $${cleanSym}`,
+        -AI_CREDIT_COSTS.token_launch,
+        0,
+        `${slug}.gno`
+      );
+      appendLog(
+        "tx",
+        `Standalone Token Realm deployed at ${pkgPath} (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
+        txHash
+      );
+      setInspectPath(pkgPath);
+      await finalizeWalletTx(
+        addr,
+        {
+          kind: "deploy",
+          title: `Deployed Standalone $${cleanSym}`,
+          subtitle: `Realm ${pkgPath}`,
+          realmPath: pkgPath,
+          symbol: cleanSym,
+          txHash,
+        },
+        [pkgPath]
+      );
+    } catch (err: unknown) {
+      appendLog("error", `Standalone deploy failed: ${getErrorMessage(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClaimFactoryFaucet = async (symbol: string) => {
+    const addr = await requireWalletOrConnect();
+    const cleanSym = symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!addr || !cleanSym) return;
+    setBusyAction("claim-faucet");
+    appendLog("info", `Claiming $${cleanSym} faucet tokens via Adena...`);
+    try {
+      const { txHash } = await callGnoRealmFunction({
+        caller: addr,
+        pkgPath: DEFAULT_FACTORY_REALM,
+        func: "Faucet",
+        args: [cleanSym],
+        memo: `Claim $${cleanSym} faucet via GnoForge`,
+      });
+      appendLog("tx", `Claimed $${cleanSym} tokens! TxHash: ${txHash}`, txHash);
+      const md = await fetchGnoRender(DEFAULT_FACTORY_REALM);
+      setFactoryRenderText(md);
+      await finalizeWalletTx(addr, {
+        kind: "faucet",
+        title: `Claimed $${cleanSym} Faucet`,
+        subtitle: `Faucet drip via ${DEFAULT_FACTORY_REALM}`,
+        realmPath: DEFAULT_FACTORY_REALM,
+        symbol: cleanSym,
+        txHash,
+      });
+    } catch (err: unknown) {
+      appendLog("error", `Faucet claim failed: ${getErrorMessage(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Deploy & Call
+  const preparePackageForPath = (source: string, targetPath: string, fallbackName: string) => {
+    const rawSeg = targetPath.split("/").pop() || fallbackName;
+    const pkgName = rawSeg.replace(/[^a-z0-9_]/gi, "_").toLowerCase() || "myrealm";
+    const body = source.replace(/^(\s*package\s+)[a-zA-Z_][a-zA-Z0-9_]*/m, `$1${pkgName}`);
+    return { pkgName, body };
+  };
+
+  const handleDeployCurrentRealm = async (pkgPath: string, pkgName: string) => {
+    if (!activeFile || !hasEnoughCredits("deploy")) return;
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    const cleanPath = pkgPath.replace(/YOUR_GNO_ADDR|YOUR_GNO_ADDRESS/g, addr).trim();
+    const prepared = preparePackageForPath(activeFile.content, cleanPath, pkgName);
+
+    // Pre-check on-chain existence before opening Adena to prevent PkgExistError
+    try {
+      const existing = await inspectGnoRealm(cleanPath);
+      if (existing?.files?.length) {
+        setInspection(existing);
+        setInspectPath(cleanPath);
+        appendLog(
+          "warn",
+          `${cleanPath} already exists on onyx-1! Loaded its ${existing.funcs.length} live functions into Runner instead — choose another file or rename path to deploy a new package.`
+        );
+        return;
+      }
+    } catch {
+      // 404 means path is free — proceed cleanly with Adena deploy
+    }
+
+    setBusyAction("deploy-active");
+    appendLog("info", `Deploying ${activeFile.name} to ${cleanPath} via Adena (/vm.m_addpkg)...`);
+    try {
+      const { txHash } = await deployGnoPackage({
+        creator: addr,
+        pkgName: prepared.pkgName,
+        pkgPath: cleanPath,
+        files: [
+          { name: activeFile.name, body: prepared.body },
+          { name: "gnomod.toml", body: `module = "${cleanPath}"\ngno = "0.9"\n` },
+        ],
+        memo: `Deploy ${activeFile.name} from GnoForge IDE`,
+      });
+      recordCreditEvent(
+        "deploy",
+        `Deployed ${prepared.pkgName}`,
+        -AI_CREDIT_COSTS.deploy,
+        0,
+        activeFile.name
+      );
+      appendLog(
+        "tx",
+        `Deployed ${cleanPath} successfully (-${AI_CREDIT_COSTS.deploy} credits)! TxHash: ${txHash}`,
+        txHash
+      );
+      setFiles((prev) => prev.map((f) => (f.id === activeFile.id ? { ...f, pkgPath: cleanPath } : f)));
+      setInspectPath(cleanPath);
+      await finalizeWalletTx(
+        addr,
+        {
+          kind: "deploy",
+          title: `Deployed ${prepared.pkgName}`,
+          subtitle: `${activeFile.name} → ${cleanPath}`,
+          realmPath: cleanPath,
+          txHash,
+        },
+        [cleanPath]
+      );
+      inspectGnoRealm(cleanPath).then(setInspection).catch(() => {});
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
+      appendLog(
+        "error",
+        msg.includes("PkgExistError") || msg.includes("already exists")
+          ? `Package already exists at ${cleanPath} (packages on Gno.land are immutable — rename Package Name to deploy a new version).`
+          : `Deploy failed: ${msg}`
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeployCoreGnoForge = async (suffix = "") => {
+    if (!hasEnoughCredits("deploy")) return;
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    const coreFile = files.find((f) => f.id === "gnoforge-realm") || INITIAL_WORKSPACE_FILES[0];
+    const pkgPath = `gno.land/r/${addr}/gnoforge${suffix}`;
+    const prepared = preparePackageForPath(coreFile.content, pkgPath, `gnoforge${suffix}`);
+    setBusyAction("deploy-core");
+    appendLog("info", `Deploying Core GnoForge Token & Audit Registry to ${pkgPath}...`);
+    try {
+      const { txHash } = await deployGnoPackage({
+        creator: addr,
+        pkgName: prepared.pkgName,
+        pkgPath,
+        files: [
+          { name: "gnoforge.gno", body: prepared.body },
+          { name: "gnomod.toml", body: `module = "${pkgPath}"\ngno = "0.9"\n` },
+        ],
+        memo: "Deploy GnoForge Core Registry on Onyx-1",
+      });
+      recordCreditEvent(
+        "deploy",
+        `Core Registry (${prepared.pkgName})`,
+        -AI_CREDIT_COSTS.deploy,
+        0,
+        "gnoforge.gno"
+      );
+      setRegistryRealm(pkgPath);
+      setCoreRealmDeployed(true);
+      localStorage.setItem("gnoforge_registry_realm", pkgPath);
+      setInspectPath(pkgPath);
+      appendLog(
+        "tx",
+        `GnoForge Core Registry LIVE at ${pkgPath} (-${AI_CREDIT_COSTS.deploy} credits)! TxHash: ${txHash}`,
+        txHash
+      );
+      await finalizeWalletTx(
+        addr,
+        {
+          kind: "deploy",
+          title: `Core Registry Live (${prepared.pkgName})`,
+          subtitle: pkgPath,
+          realmPath: pkgPath,
+          txHash,
+        },
+        [pkgPath]
+      );
+      inspectGnoRealm(pkgPath).then(setInspection).catch(() => {});
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
+      if (msg.includes("PkgExistError") || msg.includes("already exists")) {
+        setCoreRealmDeployed(true);
+        appendLog("warn", `${pkgPath} is ALREADY deployed on onyx-1! Switched card to Live Mode — click Load Live Functions.`);
+      } else {
+        appendLog("error", `Core Registry deploy failed: ${msg}`);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInvokeFunc = async (pkgPath: string, funcName: string, args: string[], sendUgnot: number) => {
+    const addr = await requireWalletOrConnect();
+    if (!addr) return;
+    setBusyAction(`call-${funcName}`);
+    appendLog("info", `Calling ${pkgPath}.${funcName}(${args.join(", ")}) via Adena...`);
+    try {
+      const { txHash } = await callGnoRealmFunction({
+        caller: addr,
+        pkgPath,
+        func: funcName,
+        args,
+        sendUgnot,
+      });
+      appendLog("tx", `Call ${funcName} succeeded! TxHash: ${txHash}`, txHash);
+      const md = await fetchGnoRender(pkgPath);
+      setRenderedTitle(pkgPath);
+      setRenderedMarkdown(md);
+      const actKind: WalletActivityEntry["kind"] =
+        funcName === "LaunchToken"
+          ? "token"
+          : funcName === "MintToken" || funcName === "Mint"
+          ? "mint"
+          : funcName === "FaucetClaim" || funcName === "Faucet"
+          ? "faucet"
+          : funcName === "PublishAudit"
+          ? "audit"
+          : "call";
+      await finalizeWalletTx(
+        addr,
+        {
+          kind: actKind,
+          title: `${funcName}(${args[0] || ""})`,
+          subtitle: `Executed on ${pkgPath}`,
+          realmPath: pkgPath,
+          symbol: args[1] && actKind === "token" ? args[1].toUpperCase() : undefined,
+          txHash,
+        },
+        [pkgPath]
+      );
+    } catch (err: unknown) {
+      appendLog("error", `Call ${funcName} failed: ${getErrorMessage(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // AI Assistant Handlers & Persistent Multi-Thread History
+  const appendMessagesToChat = React.useCallback(
+    (targetId: string, newMsgs: ChatMessage[], meta: { fileName: string; titleHint?: string }) => {
+      const now = Date.now();
+      setChatSessions((prev) => {
+        const idx = prev.findIndex((s) => s.id === targetId);
+        if (idx >= 0) {
+          const existing = prev[idx];
+          const mergedMsgs = [...existing.messages, ...newMsgs].slice(-60);
+          const updated: AiChatSession = {
+            ...existing,
+            fileName: meta.fileName || existing.fileName,
+            messages: mergedMsgs,
+            updatedAt: now,
+          };
+          return [updated, ...prev.filter((_, i) => i !== idx)].slice(0, 30);
+        }
+        const created: AiChatSession = {
+          id: targetId,
+          title: deriveChatTitle(newMsgs, meta.fileName),
+          fileName: meta.fileName,
+          messages: newMsgs.slice(-60),
+          createdAt: now,
+          updatedAt: now,
+        };
+        return [created, ...prev].slice(0, 30);
+      });
+    },
+    []
+  );
+
+  const handleNewAiChat = () => {
+    setActiveChatId(null);
+  };
+
+  const handleSelectAiChat = (chatId: string) => {
+    setActiveChatId(chatId);
+    setShowRight(true);
+  };
+
+  const handleDeleteAiChat = (chatId: string) => {
+    setChatSessions((prev) => prev.filter((s) => s.id !== chatId));
+    setActiveChatId((prevId) => (prevId === chatId ? null : prevId));
+  };
+
+  const handleClearAllAiChats = () => {
+    setChatSessions([]);
+    setActiveChatId(null);
+  };
+
+  const handleSendAiPrompt = async (
+    prompt: string,
+    mode: "chat" | "audit" | "generate_tests" | "explain" = "chat"
+  ) => {
+    const fileName = activeFile?.name || "contract.gno";
+    const modeLabel =
+      mode === "audit"
+        ? "AI Security Audit"
+        : mode === "generate_tests"
+        ? "Unit Test Generator"
+        : mode === "explain"
+        ? "Contract Explainer"
+        : prompt.slice(0, 42) + (prompt.length > 42 ? "…" : "");
+    if (!consumeAiCredits(mode, modeLabel, fileName)) return;
+    setShowRight(true);
+    const targetChatId =
+      activeChatId || `chat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    if (!activeChatId) {
+      setActiveChatId(targetChatId);
+    }
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text: prompt };
+    appendMessagesToChat(targetChatId, [userMsg], { fileName, titleHint: prompt });
+    setAiLoading(true);
+    try {
+      const res = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          prompt,
+          fileName,
+          code: activeFile?.content || "",
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      let replyText = data.reply || "";
+      if (mode === "audit" && data.audit) {
+        setAiAuditResult(data.audit);
+        const hLines = (data.audit.highlights || [])
+          .map((h: AuditFinding) => `- [${String(h.severity).toUpperCase()}] ${h.rule}: ${h.message}`)
+          .join("\n");
+        replyText = `Security Audit Score: **${data.audit.score}/100**\n\n${data.audit.summary}\n\n${hLines}${
+          data.audit.improvedSnippet ? `\n\n\`\`\`go\n${data.audit.improvedSnippet}\n\`\`\`` : ""
+        }`;
+      }
+      appendMessagesToChat(
+        targetChatId,
+        [{ id: `a-${Date.now()}`, role: "assistant", text: replyText, provider: data.provider }],
+        { fileName }
+      );
+    } catch (err: unknown) {
+      recordCreditEvent("boost", "Refund (AI Request Error)", AI_CREDIT_COSTS[mode], 0, fileName);
+      appendMessagesToChat(
+        targetChatId,
+        [
+          {
+            id: `err-${Date.now()}`,
+            role: "assistant",
+            text: `AI request error (credits refunded): ${getErrorMessage(err)}`,
+          },
+        ],
+        { fileName }
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleApplyAiCode = (code: string, asNewFile = false) => {
+    if (asNewFile) {
+      const name = `ai_generated_${Date.now().toString().slice(-4)}.gno`;
+      const newId = `ai-${Date.now()}`;
+      setFiles((prev) => [
+        {
+          id: newId,
+          path: `custom/${name}`,
+          name,
+          folder: "custom",
+          language: "go",
+          content: code,
+        },
+        ...prev,
+      ]);
+      handleSelectFile(newId);
+      appendLog("success", `Saved AI-generated contract as ${name}.`);
+    } else if (activeFile) {
+      handleUpdateCode(activeFile.id, code);
+      appendLog("success", `Updated ${activeFile.name} with AI-generated Gno code.`);
+    }
+  };
+
+  const handleQuickAction = (action: "ai_edit" | "explain" | "audit" | "tests" | "token" | "deploy") => {
+    if (action === "token") {
+      setActiveTab("token");
+      setShowLeft(true);
+      return;
+    }
+    if (action === "deploy") {
+      setActiveTab("deploy");
+      setShowLeft(true);
+      return;
+    }
+    if (action === "audit") {
+      handleRunAiAudit();
+      return;
+    }
+    if (action === "explain") {
+      handleSendAiPrompt(`Explain ${activeFile?.name} concisely.`, "explain");
+      return;
+    }
+    if (action === "tests") {
+      handleSendAiPrompt(`Generate _test.gno tests for ${activeFile?.name}.`, "generate_tests");
+      return;
+    }
+    if (action === "ai_edit") {
+      handleSendAiPrompt(
+        `Review ${activeFile?.name} and suggest an improved, production-ready Gno v0.9 version with full comments.`,
+        "chat"
+      );
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#0B0F17] text-slate-100 overflow-hidden">
+      <IdePreloader ready={ideBootReady} statusText={bootStatus} />
+      <Web3LoginModal
+        open={showLoginModal}
+        loading={walletLoading}
+        onClose={() => setShowLoginModal(false)}
+        onConnectAdena={handleConnectWallet}
+      />
+      <PlanCreditsModal
+        open={showPlanModal}
+        walletAddress={walletAddress}
+        currentTier={planTier}
+        aiCredits={aiCredits}
+        creditBudget={creditBudget}
+        creditHistory={creditHistory}
+        upgrading={upgradingPlan}
+        initialView={planModalView}
+        upgradeReceipt={upgradeReceipt}
+        onDismissReceipt={() => setUpgradeReceipt(null)}
+        onClose={() => {
+          setUpgradeReceipt(null);
+          setShowPlanModal(false);
+        }}
+        onOpenLogin={() => {
+          setShowPlanModal(false);
+          setShowLoginModal(true);
+        }}
+        onSwitchTier={(targetTier) => {
+          if (targetTier === planTier) return;
+          const prevName = PLAN_TIERS[planTier].name;
+          const nextName = PLAN_TIERS[targetTier].name;
+          setPlanTier(targetTier);
+          setUpgradeReceipt(null);
+          if (walletAddress) {
+            recordActivity({
+              kind: "plan",
+              title: `Switched Plan: ${prevName} → ${nextName}`,
+              subtitle: `Remaining ${creditStateRef.current.remaining.toLocaleString()} credits preserved in Vault`,
+            });
+          }
+          appendLog(
+            "info",
+            `Plan tier switched from ${prevName} to ${nextName} (remaining ${creditStateRef.current.remaining.toLocaleString()} credits preserved).`
+          );
+        }}
+        onUpgradeOnChain={handleUpgradePlanOnChain}
+        onClaimFreeBoost={handleClaimFreeBoost}
+        onClearCreditHistory={() => setCreditHistory([])}
+      />
+      <TopBar
+        chainNetwork={chainNetwork}
+        blockHeight={blockHeight}
+        walletAddress={walletAddress}
+        walletGnot={walletGnot}
+        walletLoading={walletLoading}
+        planTier={planTier}
+        aiCredits={aiCredits}
+        onOpenLoginModal={() => setShowLoginModal(true)}
+        onOpenPlanModal={() => openPlanModal("plans")}
+        onDisconnectWallet={handleDisconnectWallet}
+        onRefreshWallet={() => handleRefreshWallet()}
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        showLeft={showLeft}
+        onToggleLeft={() => setShowLeft((p) => !p)}
+        showBottom={showBottom}
+        onToggleBottom={() => setShowBottom((p) => !p)}
+        showRight={showRight}
+        onToggleRight={() => setShowRight((p) => !p)}
+        onTriggerCompile={handleRunStaticAudit}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {resizingPanel && (
+          <div
+            className={`fixed inset-0 z-50 select-none ${
+              resizingPanel === "bottom" ? "cursor-row-resize" : "cursor-col-resize"
+            }`}
+          >
+            <div className="fixed bottom-9 right-4 px-2.5 py-1 rounded-lg bg-[#0D1322]/95 border border-cyan-400/50 text-[11px] font-mono font-bold text-cyan-300 shadow-lg">
+              {resizingPanel === "left"
+                ? `Sidebar: ${leftWidth}px`
+                : resizingPanel === "right"
+                ? `GnoAI Panel: ${rightWidth}px`
+                : `Terminal Height: ${bottomHeight}px`}
+            </div>
+          </div>
+        )}
+
+        <ActivityRail
+          activeTab={activeTab}
+          showLeft={showLeft}
+          onSelectTab={handleSelectTab}
+          onToggleAi={() => setShowRight((p) => !p)}
+          showRight={showRight}
+        />
+
+        {showLeft && (
+          <>
+            <LeftDrawer
+              widthPx={leftWidth}
+              isResizing={resizingPanel === "left"}
+              activeTab={activeTab}
+              files={files}
+              customFolders={customFolders}
+              activeFileId={activeFile?.id || ""}
+              onSelectFile={handleSelectFile}
+              onCreateFile={handleCreateFileInFolder}
+              onCreateFolder={handleCreateFolder}
+              onRenameFile={handleRenameFile}
+              onDeleteFile={handleDeleteFile}
+              onDeleteFolder={handleDeleteFolder}
+              onDownloadActiveFile={handleDownloadActiveFile}
+              onResetWorkspace={handleResetWorkspace}
+              walletAddress={walletAddress}
+              factoryRealm={DEFAULT_FACTORY_REALM}
+              registryRealm={registryRealm}
+              onSetRegistryRealm={(p) => setRegistryRealm(p)}
+              onLaunchFactoryToken={handleLaunchFactoryToken}
+              onGenerateAndDeployToken={handleGenerateAndDeployToken}
+              onClaimFactoryFaucet={handleClaimFactoryFaucet}
+              factoryRenderText={factoryRenderText}
+              onRefreshFactory={() =>
+                fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {})
+              }
+              inspectPath={inspectPath}
+              onChangeInspectPath={setInspectPath}
+              inspectLoading={inspectLoading}
+              inspection={inspection}
+              onRunInspect={handleRunInspect}
+              onImportRemoteFile={handleImportRemoteFile}
+              onEvalExpression={handleEvalExpression}
+              staticAudit={staticAudit}
+              aiAuditResult={aiAuditResult}
+              auditLoading={auditLoading}
+              onRunStaticAudit={handleRunStaticAudit}
+              onRunAiAudit={handleRunAiAudit}
+              onStampAuditOnChain={handleStampAuditOnChain}
+              coreRealmDeployed={coreRealmDeployed}
+              onDeployCurrentRealm={handleDeployCurrentRealm}
+              onDeployCoreGnoForge={handleDeployCoreGnoForge}
+              onInvokeFunc={handleInvokeFunc}
+              busyAction={busyAction}
+              onClearBusy={() => setBusyAction(null)}
+              portfolio={portfolio}
+              portfolioLoading={portfolioLoading}
+              activities={activities}
+              messages={messages}
+              chatSessions={chatSessions}
+              planTier={planTier}
+              aiCredits={aiCredits}
+              creditBudget={creditBudget}
+              creditHistoryCount={creditHistory.length}
+              onConnectWallet={handleConnectWallet}
+              onSyncPortfolio={() => void refreshPortfolio()}
+              onOpenAiChat={() => setShowRight(true)}
+              onSelectAiChat={handleSelectAiChat}
+              onDeleteAiChat={handleDeleteAiChat}
+              onClearAiChats={handleClearAllAiChats}
+              onExportVault={handleExportVault}
+              onImportVaultFile={handleImportVaultFile}
+              onClearActivities={() => setActivities([])}
+              onOpenUsageModal={() => openPlanModal("usage")}
+            />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="Drag to resize Sidebar (double-click to reset)"
+              onMouseDown={(e) => startPanelResize("left", e)}
+              onDoubleClick={() => setLeftWidth(DEFAULT_LEFT_WIDTH)}
+              className={`w-1.5 -ml-[3px] z-20 shrink-0 cursor-col-resize transition-colors ${
+                resizingPanel === "left"
+                  ? "bg-cyan-400/80"
+                  : "bg-transparent hover:bg-cyan-400/45"
+              }`}
+            />
+          </>
+        )}
+
+        <main className="flex-1 flex flex-col min-w-[240px] min-h-0">
+          <CodeEditorPane
+            files={files}
+            openTabIds={openTabIds}
+            activeFileId={activeFile?.id || ""}
+            onSelectFile={handleSelectFile}
+            onCloseTab={handleCloseTab}
+            onUpdateCode={handleUpdateCode}
+            onQuickAction={handleQuickAction}
+          />
+
+          {showBottom && (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              title="Drag to resize Terminal height (double-click to reset)"
+              onMouseDown={(e) => startPanelResize("bottom", e)}
+              onDoubleClick={() => setBottomHeight(DEFAULT_BOTTOM_HEIGHT)}
+              className={`h-1.5 -mt-[3px] z-20 shrink-0 cursor-row-resize transition-colors ${
+                resizingPanel === "bottom"
+                  ? "bg-cyan-400/80"
+                  : "bg-transparent hover:bg-cyan-400/45"
+              }`}
+            />
+          )}
+
+          <BottomTerminal
+            logs={logs}
+            onClearLogs={() => setLogs([])}
+            renderedMarkdown={renderedMarkdown}
+            renderedTitle={renderedTitle}
+            onRefreshRender={() =>
+              fetchGnoRender(renderedTitle || inspectPath)
+                .then(setRenderedMarkdown)
+                .catch(() => {})
+            }
+            collapsed={!showBottom}
+            onToggleCollapse={() => setShowBottom((p) => !p)}
+            heightPx={bottomHeight}
+            isResizing={resizingPanel === "bottom"}
+          />
+        </main>
+
+        {showRight && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="Drag to resize GnoAI Panel (double-click to reset)"
+              onMouseDown={(e) => startPanelResize("right", e)}
+              onDoubleClick={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
+              className={`w-1.5 -mr-[3px] z-20 shrink-0 cursor-col-resize transition-colors ${
+                resizingPanel === "right"
+                  ? "bg-cyan-400/80"
+                  : "bg-transparent hover:bg-cyan-400/45"
+              }`}
+            />
+            <AiAssistantPanel
+              activeFileName={activeFile?.name || "gnoforge.gno"}
+              activeCode={activeFile?.content || ""}
+              messages={messages}
+              chatSessions={chatSessions}
+              activeChatId={activeChatId}
+              loading={aiLoading}
+              planTier={planTier}
+              aiCredits={aiCredits}
+              creditBudget={creditBudget}
+              widthPx={rightWidth}
+              isResizing={resizingPanel === "right"}
+              onOpenPlanModal={openPlanModal}
+              onSendPrompt={handleSendAiPrompt}
+              onNewChat={handleNewAiChat}
+              onSelectChat={handleSelectAiChat}
+              onDeleteChat={handleDeleteAiChat}
+              onClearAllChats={handleClearAllAiChats}
+              onClose={() => setShowRight(false)}
+              onApplyCode={handleApplyAiCode}
+            />
+          </>
+        )}
+      </div>
+
+      {/* Remix-Style Bottom IDE Status Bar */}
+      <footer className="h-6 px-3 bg-[#090D14] border-t border-slate-800/90 flex items-center justify-between text-[10.5px] text-slate-400 shrink-0 select-none">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            {chainNetwork || "onyx-1"} · Block #{blockHeight && blockHeight !== "0" ? Number(blockHeight).toLocaleString() : "…"}
+          </span>
+          <span className="hidden sm:inline text-slate-600">|</span>
+          <span className="hidden sm:inline font-mono text-slate-400 truncate">
+            GnoVM v0.9 · 100% On-Chain State (Zero Web2 DB)
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="hidden md:inline font-mono text-cyan-400/90 truncate max-w-[260px]">
+            Registry: {registryRealm}
+          </span>
+          <a
+            href="/terms"
+            target="_blank"
+            rel="noreferrer"
+            className="text-slate-400 hover:text-cyan-300 transition underline-offset-2 hover:underline"
+          >
+            Terms & Privacy
+          </a>
+          <button
+            type="button"
+            onClick={() => setShowRight((p) => !p)}
+            className="text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+          >
+            GnoAI Copilot [{showRight ? "Enabled" : "Minimized"}]
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}
