@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import type { NextRequest } from "next/server";
 import {
   deriveSelfAttestedBadge,
   isValidSha256Digest,
@@ -11,8 +12,19 @@ import {
   verifySha256SelfTest,
 } from "../src/lib/gno-analyzer";
 import {
+  WALLET_AUTH_COOKIE_NAME,
+  atomicAcquireTxClaimLock,
+  consumeWalletNonceAtomic,
   extractBankMsgSendsFromTxBytes,
+  extractTxSignaturesAndMemo,
+  grantVerifiedCreditsInLedger,
+  issueWalletNonceChallenge,
+  pubkeyToGnoAddress,
+  reserveAuthorizedQuotaSpend,
+  resolveAuthenticatedLedgerKey,
   signAuditReportProvenance,
+  signWalletAuthCookie,
+  verifySecp256k1CompactSig,
 } from "../src/lib/server-guard";
 import { REALMFORGE_TREASURY_ADDRESS } from "../src/lib/wallet-vault";
 
@@ -46,6 +58,35 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
     offset += p.length;
   }
   return out;
+}
+
+function resolveRepoFile(relPath: string): string {
+  const candidates = [
+    path.resolve(process.cwd(), "..", relPath),
+    path.resolve(process.cwd(), relPath),
+    path.resolve(__dirname, "../../..", relPath),
+    path.resolve(__dirname, "../../../..", relPath),
+  ];
+  const hit = candidates.find((p) => fs.existsSync(p));
+  if (!hit) {
+    throw new Error(`Could not locate ${relPath} from cwd=${process.cwd()}`);
+  }
+  return hit;
+}
+
+function generateCompressedKeyPair() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", {
+    namedCurve: "secp256k1",
+  });
+  const pubDer = publicKey.export({ type: "spki", format: "der" });
+  const rawUncompressed = pubDer.subarray(pubDer.length - 65);
+  const prefixByte = rawUncompressed[64] & 1 ? 0x03 : 0x02;
+  const compressed = new Uint8Array(
+    Buffer.concat([Buffer.from([prefixByte]), rawUncompressed.subarray(1, 33)])
+  );
+  const address = pubkeyToGnoAddress(compressed);
+  assert.ok(address && address.startsWith("g1"), "Expected valid g1 Bech32 address");
+  return { privateKey, compressed, address };
 }
 
 test("Issue #07: pure TS FIPS 180-4 SHA-256 matches Node crypto across vectors", () => {
@@ -106,25 +147,13 @@ func Render(path string) string { return "ok" }
   assert.equal(deriveSelfAttestedBadge(40), "HIGH_RISK");
 });
 
-function resolveRepoFile(relPath: string): string {
-  const candidates = [
-    path.resolve(process.cwd(), "..", relPath),
-    path.resolve(process.cwd(), relPath),
-    path.resolve(__dirname, "../../..", relPath),
-    path.resolve(__dirname, "../../../..", relPath),
-  ];
-  const hit = candidates.find((p) => fs.existsSync(p));
-  if (!hit) {
-    throw new Error(`Could not locate ${relPath} from cwd=${process.cwd()}`);
-  }
-  return hit;
-}
-
-test("Issue #03 & Core Contract: realmforge.gno passes strict static audit with SELF_ATTESTED_PASS", async () => {
+test("Issue #03 & Overflow Fix: realmforge.gno enforces MaxSafeFaucetDrip & passes with SELF_ATTESTED_PASS", async () => {
   const realmPath = resolveRepoFile("realms/realmforge/realmforge.gno");
   const src = fs.readFileSync(realmPath, "utf8");
-  const report = await runStaticGnoAudit(src, "realmforge.gno");
+  assert.match(src, /MaxSafeFaucetDrip\s+int64\s*=\s*MaxInt64\s*\/\s*DefaultMaxFaucetClaims/);
+  assert.match(src, /faucet\s*>\s*MaxSafeFaucetDrip/);
 
+  const report = await runStaticGnoAudit(src, "realmforge.gno");
   assert.equal(
     report.findings.some((f) => f.severity === "critical"),
     false,
@@ -137,28 +166,34 @@ test("Issue #03 & Core Contract: realmforge.gno passes strict static audit with 
   assert.ok(report.exportedFuncs.includes("SetFaucetCap"));
 });
 
-test("Issue #06: protobuf MsgSend decoder blocks memo spoofing and verifies structured fields", () => {
+test("Real Onyx-1 Fixture & Protobuf Decoder: derives sender Bech32 from embedded pubkey & blocks memo spoofing", () => {
   const enc = (s: string) => new TextEncoder().encode(s);
-  const attacker = "g1attacker00000000000000000000000000000000";
 
-  // 1. Spoof TX: /vm.m_call with fake "/bank.MsgSend" + treasury + "250000ugnot" placed inside MEMO (field 4)
-  const vmCallValue = concatBytes([encodeLengthField(1, enc(attacker))]);
+  // 1. Live Onyx-1 Block #1555865 secp256k1 compressed pubkey extracted from TX 7B0F915A...
+  const realOnyxPub = new Uint8Array(
+    Buffer.from("026fe67078247abf43fb42bdaceb457eeaccc6e7ba56210d4d273ba1da45ca2ba5", "hex")
+  );
+  assert.equal(
+    pubkeyToGnoAddress(realOnyxPub),
+    "g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp",
+    "Onyx-1 compressed secp256k1 pubkey must derive exact deployer address"
+  );
+
+  // 2. Signed Onyx-1 /bank.MsgSend TX fixture + forged /vm.m_call memo spoof check
+  const signer = generateCompressedKeyPair();
+  const fakeMemo = `Fake /bank.MsgSend ${signer.address} ${REALMFORGE_TREASURY_ADDRESS} 250000ugnot`;
   const vmCallAny = concatBytes([
     encodeLengthField(1, enc("/vm.m_call")),
-    encodeLengthField(2, vmCallValue),
+    encodeLengthField(2, encodeLengthField(1, enc(signer.address))),
   ]);
-  const fakeMemo = `Fake /bank.MsgSend ${attacker} ${REALMFORGE_TREASURY_ADDRESS} 250000ugnot`;
   const spoofTxBytes = concatBytes([
     encodeLengthField(1, vmCallAny),
     encodeLengthField(4, enc(fakeMemo)),
   ]);
+  assert.equal(extractBankMsgSendsFromTxBytes(spoofTxBytes).length, 0);
 
-  const spoofDecoded = extractBankMsgSendsFromTxBytes(spoofTxBytes);
-  assert.equal(spoofDecoded.length, 0, "Memo spoofing payload must NEVER parse as a /bank.MsgSend");
-
-  // 2. Authentic TM2 /bank.MsgSend protobuf TX
   const msgSendValue = concatBytes([
-    encodeLengthField(1, enc(attacker)),
+    encodeLengthField(1, enc(signer.address)),
     encodeLengthField(2, enc(REALMFORGE_TREASURY_ADDRESS)),
     encodeLengthField(3, enc("250000ugnot")),
   ]);
@@ -166,16 +201,126 @@ test("Issue #06: protobuf MsgSend decoder blocks memo spoofing and verifies stru
     encodeLengthField(1, enc("/bank.MsgSend")),
     encodeLengthField(2, msgSendValue),
   ]);
-  const realTxBytes = concatBytes([
+  const pubAny = concatBytes([
+    encodeLengthField(1, enc("/tm.PubKeySecp256k1")),
+    encodeLengthField(2, encodeLengthField(1, signer.compressed)),
+  ]);
+  const dummySigBytes = new Uint8Array(64).fill(0xab);
+  const sigEntry = concatBytes([
+    encodeLengthField(1, pubAny),
+    encodeLengthField(2, dummySigBytes),
+  ]);
+  const fullOnyxStyleTx = concatBytes([
     encodeLengthField(1, msgSendAny),
+    encodeLengthField(3, sigEntry),
     encodeLengthField(4, enc("RealmForge Pro Upgrade")),
   ]);
 
-  const decoded = extractBankMsgSendsFromTxBytes(realTxBytes);
-  assert.equal(decoded.length, 1);
-  assert.equal(decoded[0].fromAddress, attacker);
-  assert.equal(decoded[0].toAddress, REALMFORGE_TREASURY_ADDRESS);
-  assert.equal(decoded[0].ugnotAmount, 250_000);
+  const decodedSends = extractBankMsgSendsFromTxBytes(fullOnyxStyleTx);
+  const { signatures, memo } = extractTxSignaturesAndMemo(fullOnyxStyleTx);
+  assert.equal(decodedSends.length, 1);
+  assert.equal(decodedSends[0].fromAddress, signer.address);
+  assert.equal(decodedSends[0].toAddress, REALMFORGE_TREASURY_ADDRESS);
+  assert.equal(decodedSends[0].ugnotAmount, 250_000);
+  assert.equal(signatures[0]?.derivedAddress, signer.address);
+  assert.equal(memo, "RealmForge Pro Upgrade");
+});
+
+test("Issue #06 Crypto Auth & Impersonation Block: nonce challenges & paid wallets enforce ownership", async () => {
+  const owner = generateCompressedKeyPair();
+  const challenge = await issueWalletNonceChallenge(owner.address);
+
+  // Sign canonical challenge string with secp256k1 compact signature
+  const msgBytes = new TextEncoder().encode(challenge.message);
+  const sig64 = new Uint8Array(
+    crypto.sign("sha256", msgBytes, { key: owner.privateKey, dsaEncoding: "ieee-p1363" })
+  );
+
+  // Verify signature + consume single-use nonce atomically
+  assert.equal(verifySecp256k1CompactSig(msgBytes, sig64, owner.compressed), true);
+  assert.equal(await consumeWalletNonceAtomic(challenge.nonce, owner.address), true);
+  // Single-use nonce replay MUST fail
+  assert.equal(await consumeWalletNonceAtomic(challenge.nonce, owner.address), false);
+
+  // Grant paid credits to owner wallet
+  await grantVerifiedCreditsInLedger({
+    ipKey: "ip:198.51.100.1",
+    walletAddress: owner.address,
+    tierId: "pro",
+    addCredits: 200_000,
+  });
+
+  // Attackers sending x-realmforge-wallet header WITHOUT matching signed auth cookie CANNOT access owner's paid ledger!
+  const unauthResolution = resolveAuthenticatedLedgerKey({
+    ip: "198.51.100.99",
+    requestedWallet: owner.address,
+    authenticatedWallet: null,
+  });
+  assert.equal(unauthResolution.walletAuthenticated, false);
+  assert.equal(unauthResolution.ledgerKey, "ip:198.51.100.99");
+
+  const fakeReq = {
+    headers: new Headers({
+      "x-forwarded-for": "198.51.100.99",
+      "x-realmforge-wallet": owner.address,
+    }),
+    cookies: { get: () => undefined },
+  } as unknown as NextRequest;
+
+  const attackerReserve = await reserveAuthorizedQuotaSpend(fakeReq, owner.address, 350);
+  assert.equal(attackerReserve.walletAuthenticated, false);
+  assert.equal(attackerReserve.tier, "free");
+  assert.ok(attackerReserve.remaining <= 10_000, "Attacker must only spend free IP credits, not 200K Pro credits");
+
+  // Legitimate owner WITH valid signed auth cookie accesses authenticated Pro wallet credits
+  const validCookie = signWalletAuthCookie({
+    wallet: owner.address,
+    method: "ecdsa_nonce",
+    nonceId: challenge.nonce,
+    iat: Date.now(),
+    exp: Date.now() + 60_000,
+  });
+  const authedReq = {
+    headers: new Headers({
+      "x-forwarded-for": "198.51.100.99",
+      "x-realmforge-wallet": owner.address,
+    }),
+    cookies: {
+      get: (name: string) =>
+        name === WALLET_AUTH_COOKIE_NAME ? { value: validCookie } : undefined,
+    },
+  } as unknown as NextRequest;
+
+  const ownerReserve = await reserveAuthorizedQuotaSpend(authedReq, owner.address, 350);
+  assert.equal(ownerReserve.walletAuthenticated, true);
+  assert.equal(ownerReserve.tier, "pro");
+  assert.ok(ownerReserve.remaining > 150_000);
+});
+
+test("Issue #06 Concurrent Replay Protection: strictly 1 concurrent claim succeeds for same TX hash", async () => {
+  const uniqueHash = `0x${crypto.randomBytes(32).toString("hex").toUpperCase()}`;
+  const attempts = await Promise.all([
+    atomicAcquireTxClaimLock(uniqueHash, {
+      wallet: "g1test",
+      tier: "pro",
+      height: "1559000",
+      claimedAt: Date.now(),
+    }),
+    atomicAcquireTxClaimLock(uniqueHash, {
+      wallet: "g1test",
+      tier: "pro",
+      height: "1559000",
+      claimedAt: Date.now(),
+    }),
+    atomicAcquireTxClaimLock(uniqueHash, {
+      wallet: "g1test",
+      tier: "pro",
+      height: "1559000",
+      claimedAt: Date.now(),
+    }),
+  ]);
+  const successes = attempts.filter((r) => r.ok).length;
+  assert.equal(successes, 1, "Exactly 1 concurrent TX claim must succeed");
 });
 
 test("Issue #03 provenance: signAuditReportProvenance generates deterministic HMAC digest", () => {

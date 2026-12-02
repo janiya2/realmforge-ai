@@ -34,6 +34,7 @@ import {
   isAdenaInstalled,
   parseUgnotFromCoins,
   sendUgnotTransfer,
+  signWalletChallengeWithAdena,
   tryGetSilentAdenaAccount,
 } from "@/lib/adena";
 import {
@@ -643,8 +644,20 @@ export default function RealmForgeIdePage() {
           "info",
           `Restored Wallet Vault for ${addr.slice(0, 6)}…${addr.slice(-4)} (${existingVault.activities.length} tx logs, ${existingVault.messages.length} AI msgs).`
         );
+        const statusRes = await fetch("/api/credits/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "status", walletAddress: addr }),
+        }).catch(() => null);
+        const statusData = statusRes ? await statusRes.json().catch(() => ({})) : {};
+
         const paidPlanTx = existingVault.activities.find((a) => a.kind === "plan" && a.txHash);
-        if (existingVault.planTier && existingVault.planTier !== "free" && paidPlanTx?.txHash) {
+        if (
+          !statusData?.walletAuthenticated &&
+          existingVault.planTier &&
+          existingVault.planTier !== "free" &&
+          paidPlanTx?.txHash
+        ) {
           void fetch("/api/credits/verify", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -771,6 +784,38 @@ export default function RealmForgeIdePage() {
       const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
       appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
       await activateWalletSession(acc.address, localBal);
+
+      // Request lightweight off-chain nonce challenge signature when Adena exposes SignTx
+      try {
+        const chRes = await fetch(`/api/auth/wallet?address=${encodeURIComponent(acc.address)}`, {
+          cache: "no-store",
+        });
+        if (chRes.ok) {
+          const ch = (await chRes.json()) as { nonce?: string; message?: string };
+          if (ch.nonce && ch.message) {
+            const encodedTx = await signWalletChallengeWithAdena(acc.address, ch.message);
+            if (encodedTx) {
+              const authRes = await fetch("/api/auth/wallet", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  address: acc.address,
+                  nonce: ch.nonce,
+                  encodedTransaction: encodedTx,
+                  chainId: chainNetwork || "onyx-1",
+                  accountNumber: String(acc.accountNumber ?? "0"),
+                  sequence: String(acc.sequence ?? "0"),
+                }),
+              });
+              if (authRes.ok) {
+                appendLog("success", "Cryptographic wallet ownership session authenticated (secp256k1 + nonce).");
+              }
+            }
+          }
+        }
+      } catch {
+        // Optional SignTx challenge skipped gracefully if user declines or extension builds lack SignTx
+      }
     } catch (err: unknown) {
       appendLog("error", `Adena connect error: ${getErrorMessage(err)}`);
     } finally {
@@ -783,6 +828,7 @@ export default function RealmForgeIdePage() {
       saveWalletVault(buildCurrentVaultSnapshot(walletAddress));
     }
     loadedWalletRef.current = null;
+    void fetch("/api/auth/wallet", { method: "DELETE" }).catch(() => {});
     try {
       localStorage.removeItem("realmforge_last_wallet");
       localStorage.removeItem("realmforge_last_wallet_gnot");

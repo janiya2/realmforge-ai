@@ -2,13 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { PLAN_TIERS, type PlanTierId } from "@/lib/wallet-vault";
 import {
   QUOTA_COOKIE_NAME,
+  WALLET_AUTH_COOKIE_NAME,
   checkHackathonGrantLimit,
   checkSlidingRateLimit,
   getClientIp,
   getClientKey,
   grantVerifiedCreditsInLedger,
-  resolveAuthorizedQuota,
+  peekAuthorizedQuota,
+  readWalletAuthCookie,
   signQuotaCookie,
+  signWalletAuthCookie,
   verifyOnyxBoostTx,
 } from "@/lib/server-guard";
 
@@ -29,12 +32,13 @@ export async function POST(req: NextRequest) {
     ).trim();
 
     if (body.mode === "status") {
-      const auth = await resolveAuthorizedQuota(req, walletAddress);
+      const auth = await peekAuthorizedQuota(req, walletAddress);
       const res = NextResponse.json({
         verified: true,
         mode: "status",
         tier: auth.payload.tier,
         serverRemaining: auth.payload.remaining,
+        walletAuthenticated: auth.walletAuthenticated,
         persistenceMode: auth.persistenceMode,
       });
       res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(auth.payload), {
@@ -75,9 +79,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Only credit a specific wallet ledger if the caller holds cryptographic wallet auth; otherwise credit IP ledger cleanly
+      const authCookie = readWalletAuthCookie(req);
+      const authedWallet =
+        walletAddress && authCookie?.wallet === walletAddress.toLowerCase()
+          ? authCookie.wallet
+          : "";
+
       const nextPayload = await grantVerifiedCreditsInLedger({
         ipKey,
-        walletAddress,
+        walletAddress: authedWallet,
         tierId,
         addCredits: tier.credits,
       });
@@ -85,6 +96,7 @@ export async function POST(req: NextRequest) {
         verified: true,
         mode: "hackathon",
         tier: tierId,
+        walletAuthenticated: Boolean(authedWallet),
         serverRemaining: nextPayload.remaining,
       });
       res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(nextPayload), {
@@ -115,16 +127,32 @@ export async function POST(req: NextRequest) {
 
     const nextPayload = await grantVerifiedCreditsInLedger({
       ipKey,
-      walletAddress,
+      walletAddress: check.senderAddress,
       tierId,
       addCredits: tier.credits,
     });
+
+    const walletAuthToken = signWalletAuthCookie({
+      wallet: check.senderAddress.toLowerCase(),
+      method: "onchain_tx",
+      nonceId: body.txHash,
+      iat: Date.now(),
+      exp: Date.now() + 7 * 86_400_000,
+    });
+
     const res = NextResponse.json({
       verified: true,
       mode: "onchain",
       height: check.height,
       tier: tierId,
+      walletAuthenticated: true,
       serverRemaining: nextPayload.remaining,
+    });
+    res.cookies.set(WALLET_AUTH_COOKIE_NAME, walletAuthToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 7 * 86400,
     });
     res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(nextPayload), {
       httpOnly: true,

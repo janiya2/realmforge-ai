@@ -4,10 +4,10 @@ import { getErrorMessage } from "@/lib/gno-analyzer";
 import {
   QUOTA_COOKIE_NAME,
   checkSlidingRateLimit,
-  commitQuotaSpend,
   getClientKey,
   getCostForMode,
-  resolveAuthorizedQuota,
+  refundAuthorizedQuotaSpend,
+  reserveAuthorizedQuotaSpend,
   signAuditReportProvenance,
   signQuotaCookie,
 } from "@/lib/server-guard";
@@ -79,6 +79,9 @@ function sha256Prefixed(input: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  let reservedLedgerKey: string | null = null;
+  let reservedCost = 0;
+
   try {
     const body = await req.json();
     const { mode = "chat", prompt = "", code = "", fileName = "contract.gno" } = body || {};
@@ -86,7 +89,7 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-realmforge-wallet") || req.headers.get("x-gnoforge-wallet") || "";
     const clientKey = getClientKey(req, walletHeader);
 
-    // 1. Server-side persistent sliding-window rate limiter
+    // 1. Atomic rate limiter (Redis Lua or serialized mutex)
     const rate = await checkSlidingRateLimit(`ai:${clientKey}`, 15, 90);
     if (!rate.ok) {
       return NextResponse.json(
@@ -98,22 +101,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Authoritative server ledger + HMAC cookie check (cannot reset free quota by deleting cookies)
+    // 2. Atomic credit reservation strictly keyed to authenticated wallet OR IP fallback
     const safeMode = typeof mode === "string" ? mode : "chat";
     const cost = getCostForMode(safeMode);
-    const auth = await resolveAuthorizedQuota(req, walletHeader);
-    const quota = auth.payload;
+    const reservation = await reserveAuthorizedQuotaSpend(req, walletHeader, cost);
 
-    if (quota.remaining < cost) {
+    if (!reservation.ok) {
       return NextResponse.json(
         {
-          error: `Server credit quota exhausted (${quota.remaining} left, need ${cost}). Boost via Plan & Credits!`,
+          error: `Server credit quota exhausted (${reservation.remaining} left, need ${cost}). Boost via Plan & Credits or verify wallet session!`,
           aiAvailable: false,
-          serverRemaining: quota.remaining,
+          serverRemaining: reservation.remaining,
+          walletAuthenticated: reservation.walletAuthenticated,
         },
         { status: 402 }
       );
     }
+
+    reservedLedgerKey = reservation.ledgerKey;
+    reservedCost = cost;
 
     const rawCodeStr = String(code ?? "");
     const safeFileName = String(fileName).slice(0, 120);
@@ -123,25 +129,28 @@ export async function POST(req: NextRequest) {
     const analyzedChars = analyzedCode.length;
     const truncated = totalChars > MAX_AUDIT_CHARS;
 
-    const buildQuotaResponse = async (
+    const finalizeResponse = async (
       payload: Record<string, unknown>,
-      deductCredits: boolean
+      keepDeduction: boolean
     ) => {
-      const nextRemaining = deductCredits ? Math.max(0, quota.remaining - cost) : quota.remaining;
-      if (deductCredits) {
-        await commitQuotaSpend(auth.ledgerKey, nextRemaining, quota.tier, quota.wallet);
+      let finalRemaining = reservation.remaining;
+      if (!keepDeduction && reservedLedgerKey) {
+        finalRemaining = await refundAuthorizedQuotaSpend(reservedLedgerKey, reservedCost);
       }
+      reservedLedgerKey = null;
+
       const res = NextResponse.json({
         ...payload,
-        serverRemaining: nextRemaining,
-        persistenceMode: auth.persistenceMode,
+        serverRemaining: finalRemaining,
+        walletAuthenticated: reservation.walletAuthenticated,
+        persistenceMode: reservation.persistenceMode,
       });
       res.cookies.set(
         QUOTA_COOKIE_NAME,
         signQuotaCookie({
-          remaining: nextRemaining,
-          tier: quota.tier,
-          wallet: quota.wallet,
+          remaining: finalRemaining,
+          tier: reservation.tier,
+          wallet: reservation.wallet,
           exp: Date.now() + 7 * 86_400_000,
         }),
         { httpOnly: true, sameSite: "lax", path: "/", maxAge: 7 * 86400 }
@@ -199,7 +208,7 @@ ${analyzedCode}`;
               model: "gemini-2.5-flash",
             });
 
-            return await buildQuotaResponse(
+            return await finalizeResponse(
               {
                 provider: "gemini-2.5-flash",
                 aiAvailable: true,
@@ -224,7 +233,7 @@ ${analyzedCode}`;
           // Fall through cleanly without fabricating a fake score
         }
       }
-      return await buildQuotaResponse(
+      return await finalizeResponse(
         {
           provider: "ai-unavailable",
           aiAvailable: false,
@@ -243,7 +252,7 @@ SOURCE CODE:
 ${analyzedCode}`;
 
       const aiText = await callGemini(testPrompt, false);
-      return await buildQuotaResponse(
+      return await finalizeResponse(
         {
           provider: aiText ? "gemini-2.5-flash" : "template-generator",
           aiAvailable: Boolean(aiText),
@@ -262,7 +271,7 @@ ${analyzedCode}`;
 SOURCE CODE:
 ${analyzedCode}`;
       const aiText = await callGemini(explainPrompt, false);
-      return await buildQuotaResponse(
+      return await finalizeResponse(
         {
           provider: aiText ? "gemini-2.5-flash" : "static-explainer",
           aiAvailable: Boolean(aiText),
@@ -285,7 +294,7 @@ ${analyzedCode}
 Respond concisely as RealmAI Assistant. If the user asks to write, modify, or fix a smart contract or custom token, return complete valid Gno v0.9 code in a \`\`\`go block ready to apply.`;
 
     const aiText = await callGemini(chatPrompt, false);
-    return await buildQuotaResponse(
+    return await finalizeResponse(
       {
         provider: aiText ? "gemini-2.5-flash" : "ai-unavailable",
         aiAvailable: Boolean(aiText),
@@ -297,6 +306,9 @@ Respond concisely as RealmAI Assistant. If the user asks to write, modify, or fi
       Boolean(aiText)
     );
   } catch (err: unknown) {
+    if (reservedLedgerKey && reservedCost > 0) {
+      await refundAuthorizedQuotaSpend(reservedLedgerKey, reservedCost).catch(() => {});
+    }
     return NextResponse.json({ error: getErrorMessage(err, "AI request failed") }, { status: 500 });
   }
 }

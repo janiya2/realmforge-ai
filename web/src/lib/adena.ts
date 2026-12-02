@@ -30,6 +30,12 @@ export interface AdenaProvider {
   AddEstablish: (siteName: string) => Promise<AdenaResponse>;
   SwitchNetwork?: (chainId: string) => Promise<AdenaResponse>;
   GetAccount: () => Promise<AdenaResponse<AdenaAccountData>>;
+  SignTx?: (payload: {
+    messages: Array<{ type: string; value: Record<string, unknown> }>;
+    gasFee: number;
+    gasWanted: number;
+    memo?: string;
+  }) => Promise<AdenaResponse<{ encodedTransaction?: string }>>;
   DoContract: (payload: {
     messages: Array<{ type: string; value: Record<string, unknown> }>;
     gasFee: number;
@@ -248,8 +254,44 @@ export async function sendUgnotTransfer(params: {
       ],
       gasFee: 100000,
       gasWanted: 2000000,
-      memo: params.memo || "RealmForge AI Plan Upgrade (Onyx-1 Testnet)",
+    memo: params.memo || "RealmForge AI Plan Upgrade (Onyx-1 Testnet)",
     },
     "GNOT transfer rejected or failed in Adena."
   );
+}
+
+/**
+ * Requests an off-chain (0-gas, non-broadcast) Adena SignTx signature binding a single-use server
+ * nonce challenge for cryptographic wallet ownership authentication when supported by Adena.
+ */
+export async function signWalletChallengeWithAdena(
+  address: string,
+  challengeMessage: string
+): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  const adena = (window as WindowWithAdena).adena;
+  if (!adena || typeof adena.SignTx !== "function") return null;
+  try {
+    const res = await adena.SignTx({
+      messages: [
+        {
+          type: "/bank.MsgSend",
+          value: {
+            from_address: address,
+            to_address: address,
+            amount: "0ugnot",
+          },
+        },
+      ],
+      gasFee: 0,
+      gasWanted: 0,
+      memo: challengeMessage,
+    });
+    if (res?.status === "success" && res.data?.encodedTransaction) {
+      return res.data.encodedTransaction;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

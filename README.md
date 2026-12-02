@@ -64,7 +64,7 @@ flowchart LR
 ### 2. No-Code GRC20 Token Studio & Live Testnet Faucet
 - **1-Click Factory Launch (`grc20factory.New`)**: Configure Token Name, Symbol, Decimals, Initial Supply, and Faucet Drip with automatic pre-flight duplicate symbol validation against live on-chain tokens (`$GBLD`, `$GSAI`, `$INNOX`, `$INNOXNEW`, etc.).
 - **Generate `.gno` & Deploy Standalone Realm**: Automatically scaffolds a complete standalone `gno = "0.9"` GRC20 token package (`grc20` + `grc20reg`) into your workspace and deploys it under your connected wallet namespace via `/vm.m_addpkg`.
-- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click (with per-wallet `3600s` cooldown and lifetime cap inside `realmforge.gno`).
+- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click (with per-wallet `3600s` cooldown, overflow-safe `MaxSafeFaucetDrip` validation, and lifetime cap inside `realmforge.gno`).
 
 ### 3. Security Analyzer, AI Auditor & Immutable On-Chain Registry
 - **Free Function-Scoped Static Determinism Scanner (`web/src/lib/gno-analyzer.ts`)**: Parses Gno functions with comment/string-aware brace matching (so one protected function never hides an unprotected sibling) and checks `GNO-STRUCT`, legacy `std` imports (`GNO-V09-COMPAT`), `GNO-IMPORT-COINS`, `GNO-BANKER-SIG`, goroutines/randomness (`GNO-DETERMINISM`), floating point math (`GNO-FLOAT`), per-function caller guards (`GNO-AUTH-01`), `int64` input bounds (`GNO-INPUT-BOUNDS`), `map[...]` state (`GNO-STATE-MAP`), fee accounting (`GNO-FEE-ACCOUNTING`), and Explorer `Render()` compliance.
@@ -74,7 +74,7 @@ flowchart LR
 ### 4. Multi-Thread RealmAI Assistant (`Chat History` + `+ New`) + Abuse Protection
 - **Saved Multi-Conversation Threads**: Every chat auto-saves with prompt-derived titles, context file tags, message counts, timestamps, and live previews inside the **`History (N)`** drawer (with search, resume, delete, and `+ New` thread creation — synced per Wallet Vault and Guest mode).
 - **1-Click Code Insertion**: Copy snippets, apply code directly into the open file (`Apply`), or create a brand-new `.gno` file (`New File`).
-- **Server Quota Ledger, Rate Limiting & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with sliding-window rate limits (`15/min`, `90/hr`), HMAC-signed `HttpOnly` cookies backed by a durable quota ledger (preventing cookie-clear resets; optional Upstash Redis for serverless), and strict TM2/Cosmos Protobuf wire-decoded `/bank.MsgSend` verification via `/api/credits/verify` (immune to memo spoofing & tx replay).
+- **Server Quota Ledger, Cryptographic Wallet Auth & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with atomic rate limits (`15/min`, `90/hr`), single-use secp256k1 nonce auth (`/api/auth/wallet` + `realmforge_wallet_auth` cookie so paid wallets cannot be impersonated via headers), atomic Redis Lua / `SET NX EX` locks (fail-closed on paid tx claims), and strict TM2/Cosmos Protobuf wire + pubkey-to-Bech32 verification via `/api/credits/verify`.
 
 ### 5. Pure Web3 Identity, Persistent Sessions & Per-Wallet Vault
 - **Adena-Only Auth + Resilient Session Restore**: Restores your Wallet Vault cleanly across page reloads and Adena extension idle auto-locks (never auto-logging you out unless you click Disconnect), and automatically prompts Adena unlock when signing transactions.
@@ -126,8 +126,9 @@ realmforge-ai/
 │   │   └── realmforge-favicon.png         # App favicon asset
 │   └── src/
 │       ├── app/
-│       │   ├── api/ai/route.ts            # Server-only Gemini 2.5 Flash codegen/audit + HMAC provenance
-│       │   ├── api/credits/verify/route.ts # Server ledger sync, Hackathon cap & Protobuf MsgSend verify
+│       │   ├── api/ai/route.ts            # Server-only Gemini 2.5 Flash codegen/audit + atomic reserve/refund
+│       │   ├── api/auth/wallet/route.ts   # Secp256k1 + Bech32 single-use nonce challenge wallet auth
+│       │   ├── api/credits/verify/route.ts # Atomic tx claim lock, Hackathon cap & Protobuf MsgSend verify
 │       │   ├── api/gno/route.ts           # Onyx-1 RPC & ABCI query proxy
 │       │   ├── terms/page.tsx             # Web3 Terms & Privacy Notice route (/terms)
 │       │   ├── layout.tsx                 # Root metadata, fonts & viewport layout
