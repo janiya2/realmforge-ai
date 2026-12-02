@@ -6,9 +6,11 @@ export interface AuditFinding {
   fixHint?: string;
 }
 
+export type AuditBadge = "SELF_ATTESTED_PASS" | "REVIEW_RECOMMENDED" | "HIGH_RISK";
+
 export interface StaticAuditReport {
   score: number;
-  badge: "VERIFIED_SECURE" | "REVIEW_RECOMMENDED" | "HIGH_RISK";
+  badge: AuditBadge;
   sha256: string;
   summary: string;
   findings: AuditFinding[];
@@ -21,6 +23,20 @@ export interface AiAuditResult {
   summary: string;
   highlights?: AuditFinding[];
   improvedSnippet?: string;
+  sourceHash?: string;
+  reportHash?: string;
+  reportSig?: string;
+  truncated?: boolean;
+  analyzedChars?: number;
+  totalChars?: number;
+}
+
+export interface ExtractedGnoFunc {
+  name: string;
+  params: string;
+  startLine: number;
+  body: string;
+  exported: boolean;
 }
 
 export function getErrorMessage(err: unknown, fallback = "Unexpected error"): string {
@@ -31,6 +47,12 @@ export function getErrorMessage(err: unknown, fallback = "Unexpected error"): st
 
 export function isValidSha256Digest(hash: string): boolean {
   return /^sha256:[0-9a-f]{64}$/i.test(hash.trim());
+}
+
+export function deriveSelfAttestedBadge(score: number): AuditBadge {
+  if (score >= 85) return "SELF_ATTESTED_PASS";
+  if (score >= 65) return "REVIEW_RECOMMENDED";
+  return "HIGH_RISK";
 }
 
 const SHA256_K = new Uint32Array([
@@ -44,8 +66,8 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-/** Pure TypeScript FIPS 180-4 SHA-256 fallback for SSR or non-HTTPS HTTP origins. */
-function sha256SyncHex(input: string): string {
+/** Pure TypeScript FIPS 180-4 SHA-256 implementation for SSR, tests, and non-HTTPS origins. */
+export function sha256SyncHex(input: string): string {
   const utf8 = new TextEncoder().encode(input);
   const bitLen = utf8.length * 8;
   const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
@@ -105,6 +127,14 @@ function sha256SyncHex(input: string): string {
   );
 }
 
+/** Verifies FIPS 180-4 test vectors against sha256SyncHex at runtime. */
+export function verifySha256SelfTest(): boolean {
+  return (
+    sha256SyncHex("") === "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" &&
+    sha256SyncHex("abc") === "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  );
+}
+
 export async function computeSha256Hex(input: string): Promise<string> {
   if (typeof window !== "undefined" && window.crypto?.subtle) {
     const bytes = new TextEncoder().encode(input);
@@ -117,6 +147,214 @@ export async function computeSha256Hex(input: string): Promise<string> {
     );
   }
   return sha256SyncHex(input);
+}
+
+/**
+ * Strips comments/string contents safely while scanning braces so every top-level Gno
+ * function declaration is extracted with its exact brace-delimited body and startLine.
+ */
+export function extractGnoFunctions(source: string): {
+  functions: ExtractedGnoFunc[];
+  unbalancedBraces: boolean;
+} {
+  const functions: ExtractedGnoFunc[] = [];
+  const headerRegex = /\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/g;
+
+  const findBalancedEnd = (openBraceIdx: number): number => {
+    let depth = 0;
+    let inDouble = false;
+    let inRaw = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+
+    for (let i = openBraceIdx; i < source.length; i++) {
+      const ch = source[i];
+      const next = source[i + 1] || "";
+
+      if (inLineComment) {
+        if (ch === "\n") inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (inRaw) {
+        if (ch === "`") inRaw = false;
+        continue;
+      }
+      if (inDouble) {
+        if (ch === "\\") {
+          i++;
+        } else if (ch === '"') {
+          inDouble = false;
+        }
+        continue;
+      }
+
+      if (ch === "/" && next === "/") {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        inRaw = true;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        continue;
+      }
+
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  };
+
+  let unbalancedBraces = false;
+  let match: RegExpExecArray | null;
+  while ((match = headerRegex.exec(source)) !== null) {
+    const lineStart = source.lastIndexOf("\n", match.index) + 1;
+    const prefix = source.slice(lineStart, match.index).trim();
+    // Skip inline closures (`fn := func(...)`) and comments
+    if (prefix.length > 0) continue;
+
+    const afterParamsIdx = match.index + match[0].length;
+    const braceRelIdx = source.slice(afterParamsIdx).indexOf("{");
+    if (braceRelIdx === -1) continue;
+
+    const sigBetween = source.slice(afterParamsIdx, afterParamsIdx + braceRelIdx);
+    if (sigBetween.includes(";")) continue;
+
+    const openIdx = afterParamsIdx + braceRelIdx;
+    const closeIdx = findBalancedEnd(openIdx);
+    const startLine = source.slice(0, match.index).split(/\r?\n/).length;
+
+    if (closeIdx === -1) {
+      unbalancedBraces = true;
+      functions.push({
+        name: match[1],
+        params: match[2],
+        startLine,
+        body: source.slice(openIdx),
+        exported: /^[A-Z]/.test(match[1]),
+      });
+      break;
+    }
+
+    functions.push({
+      name: match[1],
+      params: match[2],
+      startLine,
+      body: source.slice(openIdx + 1, closeIdx),
+      exported: /^[A-Z]/.test(match[1]),
+    });
+    headerRegex.lastIndex = closeIdx + 1;
+  }
+
+  return { functions, unbalancedBraces };
+}
+
+/** Replaces comment & string literal bodies with spaces so semantic checks never hit text inside strings. */
+function stripCommentsAndStrings(src: string): string {
+  const chars = src.split("");
+  let inDouble = false;
+  let inRaw = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const next = chars[i + 1] || "";
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      else chars[i] = " ";
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        chars[i] = " ";
+        chars[i + 1] = " ";
+        inBlockComment = false;
+        i++;
+      } else if (ch !== "\n") {
+        chars[i] = " ";
+      }
+      continue;
+    }
+    if (inRaw) {
+      if (ch === "`") inRaw = false;
+      else if (ch !== "\n") chars[i] = " ";
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") {
+        chars[i] = " ";
+        if (i + 1 < chars.length && chars[i + 1] !== "\n") chars[i + 1] = " ";
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else if (ch !== "\n") {
+        chars[i] = " ";
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      chars[i] = " ";
+      chars[i + 1] = " ";
+      inLineComment = true;
+      i++;
+    } else if (ch === "/" && next === "*") {
+      chars[i] = " ";
+      chars[i + 1] = " ";
+      inBlockComment = true;
+      i++;
+    } else if (ch === "`") {
+      inRaw = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    }
+  }
+  return chars.join("");
+}
+
+function hasLoopCoinMutation(codeOnly: string): boolean {
+  const forRegex = /(?:^|[\s;}])for\b/gm;
+  let match: RegExpExecArray | null;
+  while ((match = forRegex.exec(codeOnly)) !== null) {
+    const afterFor = codeOnly.indexOf("{", match.index);
+    const semiOrNewline = codeOnly.indexOf("\n", match.index);
+    if (afterFor === -1 || (semiOrNewline !== -1 && afterFor > semiOrNewline + 120)) continue;
+    let depth = 0;
+    let end = -1;
+    for (let i = afterFor; i < codeOnly.length; i++) {
+      if (codeOnly[i] === "{") depth++;
+      else if (codeOnly[i] === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    const loopBody = end === -1 ? codeOnly.slice(afterFor, afterFor + 300) : codeOnly.slice(afterFor, end + 1);
+    if (/(?:SendCoins|\.Mint\s*\()/.test(loopBody)) return true;
+  }
+  return false;
 }
 
 export async function runStaticGnoAudit(
@@ -164,7 +402,7 @@ export async function runStaticGnoAudit(
     const sha256 = await computeSha256Hex(source);
     return {
       score: Math.max(0, score),
-      badge: score >= 85 ? "VERIFIED_SECURE" : "REVIEW_RECOMMENDED",
+      badge: deriveSelfAttestedBadge(score),
       sha256,
       summary: `Manifest audit (${fileName}): ${hasMod && hasV09 ? "Ready for Onyx-1 /vm.m_addpkg." : "Check manifest fields."}`,
       findings,
@@ -191,12 +429,12 @@ export async function runStaticGnoAudit(
     });
   }
 
-  // Legacy std import warning (onyx-1 uses chain/runtime & chain/banker)
+  // Line-by-line determinism and v0.9 import compatibility checks
   lines.forEach((line, idx) => {
     const trimmed = line.trim();
     const ln = idx + 1;
 
-    if (/^"std"$/.test(trimmed) || trimmed.includes('"std"')) {
+    if (/^"std"$/.test(trimmed) || (/\bimport\b|"std"/.test(trimmed) && !trimmed.startsWith("//") && trimmed.includes('"std"'))) {
       score -= 10;
       findings.push({
         severity: "warning",
@@ -263,48 +501,88 @@ export async function runStaticGnoAudit(
     }
   });
 
-  // Extract exported functions
-  const funcRegex = /^func\s+([A-Z][A-Za-z0-9_]*)\s*\(([^)]*)\)/gm;
-  const exportedFuncs: string[] = [];
-  let m: RegExpExecArray | null;
-  let hasUnsafeCrossCheck = false;
+  // Per-function brace-scoped analysis (never lets one safe function hide another unsafe function)
+  const { functions: parsedFuncs, unbalancedBraces } = extractGnoFunctions(source);
+  if (unbalancedBraces) {
+    score -= 25;
+    findings.push({
+      severity: "critical",
+      rule: "GNO-SYNTAX-BRACES",
+      message: "Unbalanced `{` / `}` braces detected in Gno source file.",
+      fixHint: "Ensure every function and control block closes properly.",
+    });
+  }
 
-  while ((m = funcRegex.exec(source)) !== null) {
-    const fname = m[1];
-    const params = m[2];
-    exportedFuncs.push(fname);
-    if (fname !== "Render" && /\bcur\s+realm\b/.test(params)) {
-      // Check if AssertOriginCall or Previous().Address() / CallerTeller exists
-      const hasCallerCheck =
-        source.includes("Previous().Address()") ||
-        source.includes("AssertOriginCall") ||
-        source.includes("AssertOwnedBy") ||
-        source.includes("CallerTeller");
-      if (!hasCallerCheck && !hasUnsafeCrossCheck) {
-        hasUnsafeCrossCheck = true;
-        score -= 12;
+  const exportedFuncs = parsedFuncs.filter((f) => f.exported).map((f) => f.name);
+  let unsafeCrossCount = 0;
+  let unsafeBoundsCount = 0;
+
+  for (const fn of parsedFuncs) {
+    if (!fn.exported || fn.name === "Render" || fn.name === "init") continue;
+
+    // 1. Per-function authorization / origin guard check
+    if (/\bcur\s+realm\b/.test(fn.params)) {
+      const mutatesState =
+        /\.(?:Set|Remove|Mint|Burn|SendCoins)\s*\(/.test(fn.body) ||
+        /\bappend\s*\(/.test(fn.body) ||
+        /\b[A-Za-z_]\w*\s*(?:\+=|-=|\+\+|--)\s*/.test(fn.body);
+
+      const hasOwnCallerCheck =
+        fn.body.includes("Previous().Address()") ||
+        fn.body.includes("AssertOriginCall") ||
+        fn.body.includes("AssertOwnedBy") ||
+        fn.body.includes("CallerTeller") ||
+        fn.body.includes("ImpersonateTeller");
+
+      if (mutatesState && !hasOwnCallerCheck) {
+        unsafeCrossCount++;
+        score -= 14;
         findings.push({
           severity: "warning",
           rule: "GNO-AUTH-01",
-          message: `Exported crossing method \`${fname}(cur realm...)\` found without explicit caller/owner validation.`,
-          fixHint: "Inspect `cur.Previous().Address()` or enforce `runtime.AssertOriginCall()` / `ownable`.",
+          line: fn.startLine,
+          message: `Exported crossing method \`${fn.name}(cur realm...)\` mutates state without explicit caller/origin validation inside its own body.`,
+          fixHint: `Validate \`cur.Previous().Address()\` or enforce \`runtime.AssertOriginCall()\` / \`ownable.AssertOwnedBy(...)\` inside \`${fn.name}\`.`,
+        });
+      }
+    }
+
+    // 2. Per-function signed int64 input bounds check (skip thin grc20 teller forwarders)
+    if (/(?:amount|initialMint|faucet|newCap)\s+int64\b/.test(fn.params)) {
+      const delegatesToTeller = fn.body.includes("userTeller.") || fn.body.includes("ImpersonateTeller");
+      const checksBoundsInBody =
+        /<=\s*0|<\s*0|>\s*0|>=\s*0/.test(fn.body);
+      if (!delegatesToTeller && !checksBoundsInBody) {
+        unsafeBoundsCount++;
+        score -= 10;
+        findings.push({
+          severity: "warning",
+          rule: "GNO-INPUT-BOUNDS",
+          line: fn.startLine,
+          message: `Function \`${fn.name}\` accepts signed \`int64\` numeric arguments without validating bounds (\`<= 0\` or \`< 0\`) inside its body.`,
+          fixHint: `Add an early \`panic(...)\` guard if numeric args in \`${fn.name}\` are negative or zero.`,
         });
       }
     }
   }
 
-  if (!hasUnsafeCrossCheck && exportedFuncs.length > 0) {
+  if (unsafeCrossCount === 0 && exportedFuncs.length > 0) {
     findings.push({
       severity: "pass",
       rule: "GNO-AUTH-PASS",
-      message: "Caller context / crossing realm patterns look properly guarded.",
+      message: `Verified per-function caller/origin guards across all ${exportedFuncs.length} exported functions.`,
+    });
+  }
+  if (unsafeBoundsCount === 0 && /(?:amount|initialMint|faucet)\s+int64\b/.test(source)) {
+    findings.push({
+      severity: "pass",
+      rule: "GNO-BOUNDS-PASS",
+      message: "Signed int64 parameters validate positive/non-negative bounds per function.",
     });
   }
 
-  // Deep Gno v0.9 semantic state & accounting checks
-  const nonCommentSource = lines
-    .filter((l) => !l.trim().startsWith("//"))
-    .join("\n");
+  // Deep Gno v0.9 semantic state & accounting checks (comment & string literal safe)
+  const nonCommentSource = stripCommentsAndStrings(source);
 
   if (/\bmap\s*\[[^\]]+\]/.test(nonCommentSource)) {
     score -= 10;
@@ -343,26 +621,13 @@ export async function runStaticGnoAudit(
     });
   }
 
-  if (/\bfor\s+[^{]*\{[\s\S]{0,280}(?:SendCoins|\.Mint\s*\()/m.test(nonCommentSource)) {
+  if (hasLoopCoinMutation(nonCommentSource)) {
     score -= 12;
     findings.push({
       severity: "warning",
       rule: "GNO-LOOP-MUTATION",
       message: "State-mutating coin transfer or mint detected inside a `for` loop.",
       fixHint: "Bound iteration counts strictly and update accounting state before external coin transfers.",
-    });
-  }
-
-  if (
-    /(?:amount|initialMint|faucet)\s+int64\b/.test(nonCommentSource) &&
-    !/amount\s*<=\s*0|<\s*0/.test(nonCommentSource)
-  ) {
-    score -= 10;
-    findings.push({
-      severity: "warning",
-      rule: "GNO-INPUT-BOUNDS",
-      message: "Signed `int64` amount parameters detected without explicit `<= 0` / `< 0` validation guard.",
-      fixHint: "Reject negative or zero amounts early with `panic(...)` to block underflow/no-op calls.",
     });
   }
 
@@ -383,16 +648,14 @@ export async function runStaticGnoAudit(
   }
 
   score = Math.max(0, Math.min(100, score));
-  const badge: StaticAuditReport["badge"] =
-    score >= 85 ? "VERIFIED_SECURE" : score >= 65 ? "REVIEW_RECOMMENDED" : "HIGH_RISK";
-
+  const badge = deriveSelfAttestedBadge(score);
   const sha256 = await computeSha256Hex(source);
   const criticalCount = findings.filter((f) => f.severity === "critical").length;
   const warnCount = findings.filter((f) => f.severity === "warning").length;
 
   const summary =
     criticalCount === 0 && warnCount === 0
-      ? `Passed GnoVM v0.9 determinism & access checks (${exportedFuncs.length} exported functions).`
+      ? `Passed function-scoped GnoVM v0.9 checks (${exportedFuncs.length} exported functions).`
       : `Scanned ${lines.length} lines (${exportedFuncs.length} exported funcs): ${criticalCount} critical, ${warnCount} warnings.`;
 
   return {

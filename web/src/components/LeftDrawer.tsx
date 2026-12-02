@@ -814,6 +814,27 @@ export default function LeftDrawer({
                     AI: {aiAuditResult.score}/100
                   </span>
                 </div>
+                {aiAuditResult.truncated && (
+                  <div className="px-2 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] text-amber-200 flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      Partial AI Scan: analyzed first{" "}
+                      <strong>{(aiAuditResult.analyzedChars || 24000).toLocaleString()}</strong> of{" "}
+                      <strong>{(aiAuditResult.totalChars || 0).toLocaleString()}</strong> chars.
+                      Review larger files in modular chunks.
+                    </span>
+                  </div>
+                )}
+                {aiAuditResult.reportHash && (
+                  <div className="px-2 py-1 rounded bg-slate-950/70 border border-emerald-500/25 text-[9.5px] font-mono text-slate-400 space-y-0.5">
+                    <div className="truncate">Report Digest: {aiAuditResult.reportHash}</div>
+                    {aiAuditResult.reportSig && (
+                      <div className="truncate text-emerald-300/90">
+                        Server Attestation: {aiAuditResult.reportSig}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-200 leading-relaxed">{aiAuditResult.summary}</p>
                 {Array.isArray(aiAuditResult.highlights) && aiAuditResult.highlights.length > 0 && (
                   <div className="space-y-1.5">
@@ -945,7 +966,7 @@ export default function LeftDrawer({
               <div className="px-2.5 py-2 rounded-lg bg-slate-900/90 border border-slate-800 text-[10px] text-slate-400 leading-relaxed flex items-start gap-1.5">
                 <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
                 <span>
-                  Stamps an <strong className="text-slate-200">IDE-assisted, self-attested SHA-256 digest</strong> signed by your wallet. Proves source integrity at audit time — not a formal third-party human audit.
+                  Stamps an <strong className="text-slate-200">IDE-assisted, self-attested SHA-256 digest</strong>. In v3+ contracts, badges (<code className="text-cyan-300">SELF_ATTESTED_PASS</code>) are derived strictly on-chain from score alongside separate source &amp; report hashes.
                 </span>
               </div>
               <button
