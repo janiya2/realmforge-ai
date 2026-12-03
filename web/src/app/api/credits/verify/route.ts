@@ -3,6 +3,7 @@ import { PLAN_TIERS, type PlanTierId } from "@/lib/wallet-vault";
 import {
   QUOTA_COOKIE_NAME,
   atomicClaimTxAndGrantCredits,
+  buildSecureCookieOptions,
   checkAuthorizedRateLimit,
   checkHackathonGrantLimit,
   getClientIp,
@@ -46,12 +47,11 @@ export async function POST(req: NextRequest) {
         walletAuthenticated: auth.walletAuthenticated,
         persistenceMode: auth.persistenceMode,
       });
-      res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(auth.payload), {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 7 * 86400,
-      });
+      res.cookies.set(
+        QUOTA_COOKIE_NAME,
+        signQuotaCookie(auth.payload),
+        buildSecureCookieOptions(req, 7 * 86400)
+      );
       return res;
     }
 
@@ -104,12 +104,11 @@ export async function POST(req: NextRequest) {
         walletAuthenticated: Boolean(authedWallet),
         serverRemaining: nextPayload.remaining,
       });
-      res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(nextPayload), {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 7 * 86400,
-      });
+      res.cookies.set(
+        QUOTA_COOKIE_NAME,
+        signQuotaCookie(nextPayload),
+        buildSecureCookieOptions(req, 7 * 86400)
+      );
       return res;
     }
 
@@ -180,12 +179,11 @@ export async function POST(req: NextRequest) {
       walletAuthenticated: true,
       serverRemaining: claimResult.payload.remaining,
     });
-    res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(claimResult.payload), {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 86400,
-    });
+    res.cookies.set(
+      QUOTA_COOKIE_NAME,
+      signQuotaCookie(claimResult.payload),
+      buildSecureCookieOptions(req, 7 * 86400)
+    );
     return res;
   } catch (err) {
     return NextResponse.json(

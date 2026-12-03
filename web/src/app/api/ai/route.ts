@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getErrorMessage } from "@/lib/gno-analyzer";
 import {
   QUOTA_COOKIE_NAME,
+  buildSecureCookieOptions,
   checkAuthorizedRateLimit,
   getCostForMode,
   refundAuthorizedQuotaSpend,
@@ -151,7 +152,7 @@ export async function POST(req: NextRequest) {
           wallet: reservation.wallet,
           exp: Date.now() + 7 * 86_400_000,
         }),
-        { httpOnly: true, sameSite: "lax", path: "/", maxAge: 7 * 86400 }
+        buildSecureCookieOptions(req, 7 * 86400)
       );
       return res;
     };

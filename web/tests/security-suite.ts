@@ -18,11 +18,13 @@ import {
   atomicAcquireTxClaimLock,
   atomicClaimTxAndGrantCredits,
   buildAdenaArbitrarySignBytes,
+  buildSecureCookieOptions,
   checkAuthorizedRateLimit,
   consumeWalletNonceAtomic,
   decodeTxMessagesSummary,
   extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
+  getClientIp,
   getClientKey,
   grantVerifiedCreditsInLedger,
   hasDedicatedHmacSecret,
@@ -591,4 +593,43 @@ test("Hardening Issues #04 & #05: atomic claim+grant prevents split-brain & head
   assert.equal(r2.ok, true);
   assert.equal(r3.ok, true);
   assert.equal(r4.ok, false, "Header rotation must NOT bypass IP-based sliding rate limiter");
+});
+
+test("Hardening Polish: trusted IP priority, HTTPS secure cookies, and non-expiring paid wallet credits", () => {
+  // 1. Platform-verified headers take strict priority over spoofable x-forwarded-for
+  const vercelSpoofedReq = {
+    headers: new Headers({
+      "x-forwarded-for": "1.2.3.4, 5.6.7.8",
+      "x-vercel-forwarded-for": "203.0.113.99",
+    }),
+    nextUrl: { protocol: "https:" },
+  } as unknown as NextRequest;
+  assert.equal(getClientIp(vercelSpoofedReq), "203.0.113.99");
+
+  const cfReq = {
+    headers: new Headers({
+      "x-forwarded-for": "1.2.3.4",
+      "cf-connecting-ip": "203.0.113.55",
+      "x-forwarded-proto": "https",
+    }),
+  } as unknown as NextRequest;
+  assert.equal(getClientIp(cfReq), "203.0.113.55");
+  assert.equal(buildSecureCookieOptions(cfReq, 3600).secure, true);
+
+  // Local HTTP development safely clears secure flag so curl/HTTP testing works cleanly
+  const localHttpReq = {
+    headers: new Headers({ host: "localhost:3006" }),
+    nextUrl: { protocol: "http:" },
+  } as unknown as NextRequest;
+  if (!process.env.VERCEL && process.env.VERCEL_ENV !== "production") {
+    assert.equal(buildSecureCookieOptions(localHttpReq, 3600).secure, false);
+  }
+
+  // 2. Verify Lua ledger keeps rf:q:w:<wallet> permanent via PERSIST (no 30-day expiry on paid credits)
+  const guardSrc = fs.readFileSync(
+    resolveRepoFile("web/src/lib/server-guard.ts"),
+    "utf8"
+  );
+  assert.match(guardSrc, /local isWallet = string\.sub\(qKey, 1, 7\) == "rf:q:w:"/);
+  assert.match(guardSrc, /redis\.call\("PERSIST", qKey\)/);
 });

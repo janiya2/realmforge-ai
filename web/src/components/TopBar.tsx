@@ -67,7 +67,7 @@ interface TopBarProps {
   onToggleBottom: () => void;
   showRight: boolean;
   onToggleRight: () => void;
-  onTriggerCompile: () => void;
+  onTriggerStaticCheck: () => void;
   onStartTour: () => void;
   tourActive?: boolean;
 }
@@ -92,7 +92,7 @@ export default function TopBar({
   onToggleBottom,
   showRight,
   onToggleRight,
-  onTriggerCompile,
+  onTriggerStaticCheck,
   onStartTour,
   tourActive,
 }: TopBarProps) {
@@ -184,7 +184,7 @@ export default function TopBar({
 
         <button
           data-tour-id="topbar-check"
-          onClick={onTriggerCompile}
+          onClick={onTriggerStaticCheck}
           className="px-2.5 py-1 rounded-md bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition cursor-pointer"
           title="Run Browser Static Determinism & Security Check + SHA-256 Digest (Real 'gno test' compiler runs in GitHub CI)"
         >

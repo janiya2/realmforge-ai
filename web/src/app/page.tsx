@@ -2316,7 +2316,7 @@ export default function RealmForgeIdePage() {
         onToggleBottom={() => setShowBottom((p) => !p)}
         showRight={showRight}
         onToggleRight={() => setShowRight((p) => !p)}
-        onTriggerCompile={handleRunStaticAudit}
+        onTriggerStaticCheck={handleRunStaticAudit}
         onStartTour={handleStartTour}
         tourActive={tourOpen}
       />

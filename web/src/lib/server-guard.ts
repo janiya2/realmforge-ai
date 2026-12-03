@@ -271,11 +271,16 @@ local tKey   = KEYS[2]
 local defVal = tonumber(ARGV[1])
 local cost   = tonumber(ARGV[2])
 local ttl    = tonumber(ARGV[3])
+local isWallet = string.sub(qKey, 1, 7) == "rf:q:w:"
 
 local raw = redis.call("GET", qKey)
 local cur
 if not raw then
-  redis.call("SET", qKey, defVal, "EX", ttl)
+  if isWallet then
+    redis.call("SET", qKey, defVal)
+  else
+    redis.call("SET", qKey, defVal, "EX", ttl)
+  end
   cur = defVal
 else
   cur = tonumber(raw) or 0
@@ -287,7 +292,11 @@ if cur < cost then
 end
 
 local nextVal = redis.call("DECRBY", qKey, cost)
-redis.call("EXPIRE", qKey, ttl)
+if isWallet then
+  redis.call("PERSIST", qKey)
+else
+  redis.call("EXPIRE", qKey, ttl)
+end
 return {1, nextVal, tier}
 `;
 
@@ -301,12 +310,18 @@ local maxCap = tonumber(ARGV[3])
 local newTier = ARGV[4]
 local ttl    = tonumber(ARGV[5])
 local syncIp = ARGV[6]
+local isWallet = string.sub(qKey, 1, 7) == "rf:q:w:"
 
 local baseRaw = redis.call("GET", qKey) or redis.call("GET", ipKey)
 local base = tonumber(baseRaw) or defVal
 local nextVal = math.min(maxCap, base + addVal)
-redis.call("SET", qKey, nextVal, "EX", ttl)
-redis.call("SET", tKey, newTier, "EX", ttl)
+if isWallet then
+  redis.call("SET", qKey, nextVal)
+  redis.call("SET", tKey, newTier)
+else
+  redis.call("SET", qKey, nextVal, "EX", ttl)
+  redis.call("SET", tKey, newTier, "EX", ttl)
+end
 if syncIp == "1" then
   redis.call("SET", ipKey, nextVal, "EX", ttl)
 end
@@ -314,7 +329,7 @@ return nextVal
 `;
 
 // Single atomic Redis EVAL: verifies TX has never been claimed, stores a PERMANENT claim record
-// (no TTL expiration), and grants paid tier credits in one serialized transaction.
+// AND permanent paid wallet credit/tier state (no 30-day expiration on paid balances).
 const LUA_ATOMIC_CLAIM_AND_GRANT = `
 local claimKey = KEYS[1]
 local qKey     = KEYS[2]
@@ -327,6 +342,7 @@ local maxCap   = tonumber(ARGV[4])
 local newTier  = ARGV[5]
 local quotaTtl = tonumber(ARGV[6])
 local syncIp   = ARGV[7]
+local isWallet = string.sub(qKey, 1, 7) == "rf:q:w:"
 
 if redis.call("EXISTS", claimKey) == 1 then
   return {0, 0}
@@ -336,8 +352,13 @@ local baseRaw = redis.call("GET", qKey) or redis.call("GET", ipKey)
 local base = tonumber(baseRaw) or defVal
 local nextVal = math.min(maxCap, base + addVal)
 redis.call("SET", claimKey, claimVal)
-redis.call("SET", qKey, nextVal, "EX", quotaTtl)
-redis.call("SET", tKey, newTier, "EX", quotaTtl)
+if isWallet then
+  redis.call("SET", qKey, nextVal)
+  redis.call("SET", tKey, newTier)
+else
+  redis.call("SET", qKey, nextVal, "EX", quotaTtl)
+  redis.call("SET", tKey, newTier, "EX", quotaTtl)
+end
 if syncIp == "1" then
   redis.call("SET", ipKey, nextVal, "EX", quotaTtl)
 end
@@ -428,10 +449,50 @@ export function readWalletAuthCookie(req: NextRequest): WalletAuthPayload | null
   };
 }
 
+export function isSecureCookieRequest(req: NextRequest): boolean {
+  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (proto === "https") return true;
+  if (req.nextUrl?.protocol === "https:") return true;
+  return Boolean(process.env.VERCEL || process.env.VERCEL_ENV === "production");
+}
+
+export function buildSecureCookieOptions(
+  req: NextRequest,
+  maxAgeSec: number
+): {
+  httpOnly: true;
+  sameSite: "lax";
+  path: "/";
+  maxAge: number;
+  secure: boolean;
+} {
+  return {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: maxAgeSec,
+    secure: isSecureCookieRequest(req),
+  };
+}
+
+/**
+ * Resolves client IP preferring platform-verified proxy headers (`req.ip`, Vercel Edge
+ * `x-vercel-forwarded-for`, Cloudflare `cf-connecting-ip`, `x-real-ip`) before fallback
+ * `x-forwarded-for`, preventing untrusted client IP header spoofing in production.
+ */
 export function getClientIp(req: NextRequest): string {
-  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const reqWithIp = req as NextRequest & { ip?: string };
+  if (reqWithIp.ip && reqWithIp.ip.trim()) {
+    return reqWithIp.ip.trim();
+  }
+  const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  if (vercelFwd) return vercelFwd;
+  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
   const realIp = req.headers.get("x-real-ip")?.trim();
-  return fwd || realIp || "local";
+  if (realIp) return realIp;
+  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return fwd || "local";
 }
 
 /**

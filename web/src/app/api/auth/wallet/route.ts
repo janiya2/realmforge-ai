@@ -4,6 +4,7 @@ import {
   QUOTA_COOKIE_NAME,
   WALLET_AUTH_COOKIE_NAME,
   buildAdenaArbitrarySignBytes,
+  buildSecureCookieOptions,
   checkAuthorizedRateLimit,
   consumeWalletNonceAtomic,
   extractBankMsgSendsFromTxBytes,
@@ -256,24 +257,14 @@ export async function POST(req: NextRequest) {
       serverRemaining: quota.payload.remaining,
     });
 
-    res.cookies.set(WALLET_AUTH_COOKIE_NAME, authToken, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 86_400,
-    });
+    res.cookies.set(WALLET_AUTH_COOKIE_NAME, authToken, buildSecureCookieOptions(req, 86_400));
     res.cookies.set(
       QUOTA_COOKIE_NAME,
       signQuotaCookie({
         ...quota.payload,
         wallet: address.toLowerCase(),
       }),
-      {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 7 * 86_400,
-      }
+      buildSecureCookieOptions(req, 7 * 86_400)
     );
     return res;
   } catch (err) {
