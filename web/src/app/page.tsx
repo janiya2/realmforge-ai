@@ -9,6 +9,7 @@ import BottomTerminal, {
   type BottomSubTab,
   type TerminalEntry,
 } from "@/components/BottomTerminal";
+import type { IntelSection } from "@/components/DeploymentIntelPanel";
 import AiAssistantPanel, { type ChatMessage } from "@/components/AiAssistantPanel";
 import IdePreloader from "@/components/IdePreloader";
 import Web3LoginModal from "@/components/Web3LoginModal";
@@ -140,6 +141,7 @@ export default function RealmForgeIdePage() {
 
   // Bottom Terminal Sub-Tab & Judge Interactive Tour state
   const [bottomSubTab, setBottomSubTab] = React.useState<BottomSubTab>("logs");
+  const [intelSection, setIntelSection] = React.useState<IntelSection>("verify");
   const [tourOpen, setTourOpen] = React.useState(false);
   const [tourStep, setTourStep] = React.useState(0);
 
@@ -408,99 +410,171 @@ export default function RealmForgeIdePage() {
 
   const TOUR_STEPS: GuidedTourStep[] = [
     {
+      id: "cmd-center",
+      targetId: "topbar-modes",
+      badge: "Core IDE · Command Bar",
+      title: "Onyx-1 Command Bar, Mode Switcher & Live Telemetry",
+      description:
+        "Switch seamlessly between Code IDE, Token Studio, and Deploy & Run modes. Monitor live Onyx-1 block height, run 1-click static checks, or toggle panels cleanly.",
+      highlights: [
+        "Real-time Onyx-1 RPC status & bottom telemetry bar (Zero Web2 DB)",
+        "Resizable panels & Quick Mode Switcher built for rapid Gno development",
+      ],
+    },
+    {
+      id: "web3-auth",
+      targetId: "topbar-wallet",
+      badge: "Web3 Auth · Plans & Quotas",
+      title: "Non-Custodial Adena Auth, Faucet & On-Chain Plan Upgrades",
+      description:
+        "Sign in strictly with Adena SECp256k1 cryptographic challenge signatures (no email/passwords). Upgrade Free -> Pro -> Ultra tiers via verified Onyx-1 /bank.MsgSend transfers.",
+      highlights: [
+        "1-click Free GNOT testnet faucet shortcut + live balance polling",
+        "Server-signed cookies & Upstash Redis atomic quota guard against replay attacks",
+      ],
+    },
+    {
+      id: "workspace-files",
+      targetId: "left-drawer",
+      badge: "Workspace · Explorer",
+      title: "Multi-File Gno v0.9 Workspace & Per-Wallet Isolation",
+      description:
+        "Organize custom realms, _test.gno suites, and gnomod.toml inside a persistent IDE file tree isolated per connected Adena address.",
+      highlights: [
+        "Preloaded with live realmforge.gno contract, unit tests & sample realms",
+        "Create folders/files, download .gno files, or reset workspace cleanly",
+      ],
+    },
+    {
       id: "ide-editor",
       targetId: "code-editor",
-      badge: "Step 1 · IDE Workspace",
-      title: "Multi-File Gno v0.9 Workspace & Monaco Editor",
+      badge: "IDE · Monaco Editor",
+      title: "Monaco Code Editor & 1-Click Quick Action Dock",
       description:
-        "Write, edit, and organize Gno realms, _test.gno suites, and gnomod.toml inside a live workspace with syntax highlighting and 1-click quick actions.",
+        "Edit multi-tab Gno smart contracts with syntax highlighting, live line stats, and an instant bottom dock for Edit, Explain, Audit, Optimize, Test Gen, and Deploy.",
       highlights: [
-        "Preloaded with live realmforge.gno contract & _test.gno templates",
-        "Floating toolbar launches Security Audit, Gas Optimizer, or Deploy in 1 click",
+        "Multi-tab Gno v0.9 editor wired directly to AI & deployment pipelines",
+        "Instant one-click jump to Optimize Gas, Security Audit, or Onyx-1 Deploy",
       ],
     },
     {
       id: "security-audit",
       targetId: "left-drawer",
-      badge: "Step 2 · Security",
-      title: "Determinism Security Audit & On-Chain SHA-256 Attestation",
+      badge: "Security · Audit Registry",
+      title: "Determinism Security Audit & On-Chain SHA-256 Stamping",
       description:
-        "Runs an offline GnoVM determinism & vulnerability scanner (free, zero AI needed) plus an optional RealmAI deep security pass backed by SHA-256 provenance.",
+        "Zero-cost offline determinism scanner detects math/rand, time.Now(), and overflow hazards, plus optional Gemini deep audit and immutable PublishAuditAttested() stamps.",
       highlights: [
-        "Detects non-deterministic math/rand, time.Now() pitfalls, and overflow guards",
-        "Stamp verifiable SHA-256 audit certificates onto Onyx-1 via PublishAuditAttested()",
+        "Instant local score + HMAC provenance signature without spending AI credits",
+        "Stamp verifiable SHA-256 audit certificates permanently onto Onyx-1",
       ],
     },
     {
       id: "gas-optimizer",
       targetId: "left-drawer",
-      badge: "Step 3 · Performance",
+      badge: "Performance · Optimizer",
       title: "AI Contract Optimizer (Gas, Storage & GnoVM Efficiency)",
       description:
-        "Analyzes state structures and loop patterns for GnoVM efficiency: recommends avl.Tree indexing over maps, strings.Builder in loops, pagination, and 1-click code patches.",
+        "Profiles storage & memory bottlenecks: detects map[k]v vs avl.Tree, loop += vs strings.Builder, ufmt.Sprintf in loops, and delivers a 1-click AI code patch.",
       highlights: [
-        "Instant free GnoVM efficiency score (0-100) + Maintainability Grade (A-D)",
-        "Optional RealmAI pass rewrites bottlenecks and lets you apply fixes directly to editor",
+        "Instant free GnoVM Efficiency Score (0-100) + Maintainability Grade (A-D)",
+        "Optional RealmAI deep pass (-300 cr) lets you apply optimizations straight to editor",
       ],
     },
     {
       id: "token-studio",
       targetId: "left-drawer",
-      badge: "Step 4 · Token Studio",
-      title: "No-Code GRC20 Token Launcher & AI Realm Generator",
+      badge: "Tokens · GRC20 Studio",
+      title: "No-Code GRC20 Token Launcher & Standalone Generator",
       description:
-        "Launch custom GRC20 tokens with built-in faucets through the live grc20factory realm, or generate standalone GRC20 smart contracts ready for Onyx-1.",
+        "Launch custom GRC20 tokens with built-in faucets through the live grc20factory realm, test faucet drips, check live symbol collisions, or generate standalone .gno code.",
       highlights: [
-        "Deploys via Adena /vm.m_call directly to the GRC20 Factory on Onyx-1",
-        "Built-in faucet dripper and live registry symbol collision check",
+        "Deploys custom GRC20 + Faucet in 1 Adena /vm.m_call transaction",
+        "Or scaffold standalone custom-owned GRC20 contracts straight into the IDE",
       ],
     },
     {
       id: "chain-explorer",
       targetId: "left-drawer",
-      badge: "Step 5 · ABCI Explorer",
-      title: "Live Onyx-1 ABCI Explorer, Render Preview & qeval",
+      badge: "ABCI · Chain Explorer",
+      title: "Live Onyx-1 ABCI Explorer, vm/qeval & Render Preview",
       description:
-        "Inspect any deployed gno.land realm directly over Tendermint ABCI (vm/qfile, vm/qfuncs, vm/qrender) and run read-only vm/qeval expressions.",
+        "Query any deployed gno.land package directly over Tendermint ABCI (vm/qfile, vm/qfuncs, vm/qrender), run read-only vm/qeval expressions, and import files locally.",
       highlights: [
-        "Inspect remote .gno files and import them straight into your IDE workspace",
-        "Zero-gas vm/qrender Markdown view renders live inside the bottom terminal",
+        "Inspect remote .gno source & ABI without wallet prompts or gas costs",
+        "Live Markdown output from vm/qrender streams straight into the bottom terminal",
       ],
     },
     {
-      id: "deploy-intel",
-      targetId: "bottom-terminal",
-      badge: "Step 6 · Verification Intel",
-      title: "On-Chain SHA-256 Verification, Audit Timeline & /tx Events",
+      id: "deploy-runner",
+      targetId: "left-drawer",
+      badge: "Deploy · ABI Runner",
+      title: "1-Click /vm.m_addpkg Deployer & Dynamic Function Runner",
       description:
-        "Compare your local editor SHA-256 byte-for-byte against live Onyx-1 source code, decode real /tx protobuf messages & gas usage, and export JSON/Markdown audit certificates.",
+        "Deploy the Core Registry or your active .gno file to Onyx-1 with auto-incrementing _v2 -> _v3 package versioning, then invoke any exported function live.",
       highlights: [
-        "Queries GetAuditHistoryPage() & GetAuditCountForTarget() for Rev 1 -> Rev N progression",
-        "Decodes /vm.m_addpkg, /vm.m_call & /bank.MsgSend events directly from /tx RPC",
+        "Smart duplicate-path protection auto-loads live ABI if package exists on-chain",
+        "Auto-generated argument forms & ugnot attach support for every exported function",
+      ],
+    },
+    {
+      id: "intel-verify",
+      targetId: "bottom-terminal",
+      badge: "Deployment Intel · 1/3",
+      title: "On-Chain Source SHA-256 Verification (vm/qfile Parity)",
+      description:
+        "Compares your local editor SHA-256 byte-for-byte against live Onyx-1 source code (normalizing versioned package headers) to prove cryptographic parity & ABI telemetry.",
+      highlights: [
+        "Displays On-Chain Source Verified / Verified Body Match status badge live",
+        "Auto-loads all exported GnoVM entrypoints & direct Gnoweb link for verification",
+      ],
+    },
+    {
+      id: "intel-tx",
+      targetId: "bottom-terminal",
+      badge: "Deployment Intel · 2/3",
+      title: "Live /tx Protobuf Event & Gas Efficiency Decoder",
+      description:
+        "Queries Tendermint /tx RPC directly on Onyx-1 and decodes TM2 protobuf /vm.m_addpkg, /vm.m_call, and /bank.MsgSend messages, signers, memos, and gas ratios.",
+      highlights: [
+        "Calculates real Gas Used vs Gas Wanted efficiency %, fees & Bech32 signers",
+        "Includes 1-click chips for your recent vault transactions & live realmforge_v803 TX",
+      ],
+    },
+    {
+      id: "intel-timeline",
+      targetId: "bottom-terminal",
+      badge: "Deployment Intel · 3/3",
+      title: "Visual Audit Revision Timeline & Certificate Export",
+      description:
+        "Calls GetAuditHistoryPage() & GetAuditCountForTarget() on Onyx-1 to chart Rev 1 -> Rev N audit score progression and export verifiable JSON/Markdown certificates.",
+      highlights: [
+        "Supports paginated revision history + backward-compatible GetRegistryJSON fallback",
+        "1-click downloadable JSON & Markdown Audit Certificates per revision",
       ],
     },
     {
       id: "wallet-vault",
       targetId: "left-drawer",
-      badge: "Step 7 · Non-Custodial Vault",
-      title: "Per-Wallet Vault, Portfolio Sync & Server-Signed Quotas",
+      badge: "Vault · Portfolio & Security",
+      title: "Per-Wallet Vault, Onyx-1 Portfolio Sync & Credit Ledger",
       description:
-        "Every connected Adena address gets an isolated local vault (custom files, chat history, TX logs) plus SECp256k1 challenge-signed quota protection stored in Upstash Redis.",
+        "Every connected wallet gets an isolated local Vault (TX logs, deployed realms, AI chat sessions, credit history) plus full JSON backup export/import.",
       highlights: [
-        "Zero passwords or Web2 logins — authenticated strictly via Adena signature challenge",
-        "Automatic atomic TX replay lock and instant credit refunds if AI is offline",
+        "On-chain Portfolio scanner checks GNOT balance & deployed realms",
+        "Strict anti-replay Upstash Redis locks & automatic refunds on offline AI",
       ],
     },
     {
       id: "ai-copilot",
       targetId: "right-ai-panel",
-      badge: "Step 8 · RealmAI Copilot",
-      title: "Context-Aware RealmAI Chat & Automated Test Generator",
+      badge: "RealmAI · Copilot",
+      title: "Context-Aware RealmAI Chat, Session Memory & _test.gno Gen",
       description:
-        "Ask architectural questions, generate _test.gno unit test suites, or apply AI-written Gno smart contract patches into the active editor with one click.",
+        "Chat with RealmAI grounded in your active editor file, generate Gno v0.9 unit test suites, keep multi-chat history per wallet, and apply AI patches in 1 click.",
       highlights: [
-        "Reads your open file context and uses official Gno v0.9 standard library conventions",
-        "Supports full session history, multiple chats, and 1-click file creation",
+        "Reads open contract context and obeys strict Gno v0.9 standard library rules",
+        "Supports Apply to Editor or Save as New File straight into your workspace",
       ],
     },
   ];
@@ -512,7 +586,7 @@ export default function RealmForgeIdePage() {
     setShowLoginModal(false);
     setShowPlanModal(false);
 
-    if (step.id === "ide-editor") {
+    if (step.id === "cmd-center" || step.id === "web3-auth" || step.id === "workspace-files" || step.id === "ide-editor") {
       setActiveTab("files");
       setShowLeft(true);
       setShowBottom(true);
@@ -532,17 +606,43 @@ export default function RealmForgeIdePage() {
     } else if (step.id === "token-studio") {
       setActiveTab("token");
       setShowLeft(true);
+      if (!factoryRenderText) {
+        void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
+      }
     } else if (step.id === "chain-explorer") {
       setActiveTab("explore");
       setShowLeft(true);
       setShowBottom(true);
       setBottomSubTab("render");
-    } else if (step.id === "deploy-intel") {
+      if (!inspection && !inspectLoading) {
+        void handleRunInspect(registryRealm || DEFAULT_REGISTRY_REALM);
+      }
+    } else if (step.id === "deploy-runner") {
+      setActiveTab("deploy");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("logs");
+    } else if (step.id === "intel-verify") {
       setActiveTab("deploy");
       setShowLeft(true);
       setShowBottom(true);
       setBottomSubTab("intel");
-      setBottomHeight((h) => Math.max(h, 290));
+      setIntelSection("verify");
+      setBottomHeight((h) => Math.max(h, 300));
+    } else if (step.id === "intel-tx") {
+      setActiveTab("deploy");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("intel");
+      setIntelSection("tx");
+      setBottomHeight((h) => Math.max(h, 300));
+    } else if (step.id === "intel-timeline") {
+      setActiveTab("deploy");
+      setShowLeft(true);
+      setShowBottom(true);
+      setBottomSubTab("intel");
+      setIntelSection("timeline");
+      setBottomHeight((h) => Math.max(h, 300));
     } else if (step.id === "wallet-vault") {
       setActiveTab("history");
       setShowLeft(true);
@@ -554,7 +654,7 @@ export default function RealmForgeIdePage() {
   const handleStartTour = () => {
     setTourOpen(true);
     applyTourStepNavigation(0);
-    appendLog("info", "Started 60s Judge Interactive Tour (use Next/Prev or Arrow keys to navigate).");
+    appendLog("info", "Started Full 14-Step System Tour (Next/Prev, Auto-Play, or Arrow keys to explore every module).");
   };
 
   const handleSelectTab = (tab: RailTab) => {
@@ -2364,6 +2464,8 @@ export default function RealmForgeIdePage() {
               setActiveTab("audit");
               setShowLeft(true);
             }}
+            intelSection={intelSection}
+            onSelectIntelSection={setIntelSection}
           />
         </main>
 

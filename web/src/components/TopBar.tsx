@@ -194,7 +194,7 @@ export default function TopBar({
         <button
           type="button"
           onClick={onStartTour}
-          title="Launch Interactive 8-Step Walkthrough for Judges & Builders"
+          title="Launch Full 14-Step System Tour for Judges & Builders"
           className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
             tourActive
               ? "bg-violet-500/30 text-violet-100 border-violet-400 shadow-md shadow-violet-500/25"

@@ -150,7 +150,7 @@ export default function Web3LoginModal({
                   className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-violet-600/25 to-indigo-600/25 hover:brightness-125 text-violet-200 border border-violet-400/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <Compass className="w-3.5 h-3.5 text-cyan-300" />
-                  Take 60s Judge Interactive Tour
+                  Take Full 14-Step System Tour
                 </button>
               )}
             </div>

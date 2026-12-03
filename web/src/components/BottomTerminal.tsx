@@ -13,7 +13,7 @@ import {
   Code2,
 } from "lucide-react";
 import MarkdownRenderer from "./MarkdownRenderer";
-import DeploymentIntelPanel from "./DeploymentIntelPanel";
+import DeploymentIntelPanel, { type IntelSection } from "./DeploymentIntelPanel";
 import type { GnoRealmInspection } from "@/lib/gno-rpc";
 import type { WalletActivityEntry } from "@/lib/wallet-vault";
 
@@ -47,6 +47,8 @@ interface BottomTerminalProps {
   activities: WalletActivityEntry[];
   onInspectRealm: (path: string) => Promise<void>;
   onJumpToAuditTab: () => void;
+  intelSection?: IntelSection;
+  onSelectIntelSection?: (section: IntelSection) => void;
 }
 
 const LEVEL_STYLES: Record<TerminalEntry["level"], { badge: string; label: string; text: string }> = {
@@ -97,6 +99,8 @@ export default function BottomTerminal({
   activities,
   onInspectRealm,
   onJumpToAuditTab,
+  intelSection,
+  onSelectIntelSection,
 }: BottomTerminalProps) {
   const [internalSubTab, setInternalSubTab] = React.useState<BottomSubTab>("logs");
   const subTab = activeSubTab ?? internalSubTab;
@@ -254,6 +258,8 @@ export default function BottomTerminal({
               activities={activities}
               onInspectRealm={onInspectRealm}
               onJumpToAuditTab={onJumpToAuditTab}
+              activeSection={intelSection}
+              onSelectSection={onSelectIntelSection}
             />
           ) : (
             <div className="space-y-2.5">

@@ -8,6 +8,8 @@ import {
   Sparkles,
   X,
   CheckCircle2,
+  Play,
+  Pause,
 } from "lucide-react";
 
 export interface GuidedTourStep {
@@ -46,7 +48,13 @@ export default function GuidedTourOverlay({
   onClose,
 }: GuidedTourOverlayProps) {
   const [rect, setRect] = React.useState<SpotlightRect | null>(null);
+  const [autoPlaying, setAutoPlaying] = React.useState(false);
   const current = steps[stepIndex];
+
+  const handleClose = React.useCallback(() => {
+    setAutoPlaying(false);
+    onClose();
+  }, [onClose]);
 
   const measureTarget = React.useCallback(() => {
     if (!open || !current) return;
@@ -57,6 +65,10 @@ export default function GuidedTourOverlay({
     }
     el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
     const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) {
+      setRect(null);
+      return;
+    }
     const pad = 6;
     setRect({
       top: Math.max(4, r.top - pad),
@@ -79,27 +91,42 @@ export default function GuidedTourOverlay({
   }, [open, stepIndex, measureTarget]);
 
   React.useEffect(() => {
+    if (!open || !autoPlaying) return;
+    const timer = setTimeout(() => {
+      if (stepIndex >= steps.length - 1) {
+        setAutoPlaying(false);
+      } else {
+        onNext();
+      }
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [open, autoPlaying, stepIndex, steps.length, onNext]);
+
+  React.useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") handleClose();
       else if (e.key === "ArrowRight") {
-        if (stepIndex >= steps.length - 1) onClose();
+        setAutoPlaying(false);
+        if (stepIndex >= steps.length - 1) handleClose();
         else onNext();
       } else if (e.key === "ArrowLeft" && stepIndex > 0) {
+        setAutoPlaying(false);
         onPrev();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, stepIndex, steps.length, onClose, onNext, onPrev]);
+  }, [open, stepIndex, steps.length, handleClose, onNext, onPrev]);
 
   if (!open || !current) return null;
 
   const isLast = stepIndex >= steps.length - 1;
+  const pct = Math.round(((stepIndex + 1) / Math.max(1, steps.length)) * 100);
 
   // Smart card placement so it sits cleanly next to spotlight without overflowing viewport
-  const cardWidth = 370;
-  const cardMaxHeight = 330;
+  const cardWidth = 390;
+  const cardMaxHeight = 355;
   let cardLeft = 24;
   let cardTop = 72;
   if (typeof window !== "undefined") {
@@ -187,12 +214,22 @@ export default function GuidedTourOverlay({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
             title="Exit Guided Tour (Esc)"
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* System Tour Progress Bar */}
+        <div className="space-y-1">
+          <div className="w-full h-1 rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-indigo-400 to-emerald-400 transition-all duration-300"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
         </div>
 
         <p className="text-xs text-slate-300 leading-relaxed">{current.description}</p>
@@ -207,12 +244,15 @@ export default function GuidedTourOverlay({
         </div>
 
         {/* Step dots */}
-        <div className="flex items-center justify-center gap-1.5 pt-0.5">
+        <div className="flex flex-wrap items-center justify-center gap-1 pt-0.5">
           {steps.map((s, idx) => (
             <button
               key={s.id}
               type="button"
-              onClick={() => onGoToStep(idx)}
+              onClick={() => {
+                setAutoPlaying(false);
+                onGoToStep(idx);
+              }}
               title={`${idx + 1}. ${s.title}`}
               className={`h-1.5 rounded-full transition-all cursor-pointer ${
                 idx === stepIndex
@@ -229,22 +269,44 @@ export default function GuidedTourOverlay({
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
           <button
             type="button"
-            onClick={onPrev}
+            onClick={() => {
+              setAutoPlaying(false);
+              onPrev();
+            }}
             disabled={stepIndex === 0}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
           >
             <ChevronLeft className="w-3.5 h-3.5" /> Back
           </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoPlaying((p) => !p)}
+              title="Toggle 4.5s Hands-Free Auto-Play Tour"
+              className={`px-2 py-1 rounded-md border text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+                autoPlaying
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                  : "bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700"
+              }`}
+            >
+              {autoPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              {autoPlaying ? "Pause" : "Auto"}
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              Skip
+            </button>
+          </div>
           <button
             type="button"
-            onClick={onClose}
-            className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
-          >
-            Skip Tour
-          </button>
-          <button
-            type="button"
-            onClick={isLast ? onClose : onNext}
+            onClick={() => {
+              setAutoPlaying(false);
+              if (isLast) handleClose();
+              else onNext();
+            }}
             className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-600 hover:brightness-110 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-md shadow-cyan-500/20"
           >
             {isLast ? (

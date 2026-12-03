@@ -31,6 +31,8 @@ import {
 } from "@/lib/gno-rpc";
 import type { WalletActivityEntry } from "@/lib/wallet-vault";
 
+export type IntelSection = "verify" | "tx" | "timeline";
+
 interface DeploymentIntelPanelProps {
   activeFileName: string;
   activeFileContent: string;
@@ -40,6 +42,8 @@ interface DeploymentIntelPanelProps {
   activities: WalletActivityEntry[];
   onInspectRealm: (path: string) => Promise<void>;
   onJumpToAuditTab: () => void;
+  activeSection?: IntelSection;
+  onSelectSection?: (sec: IntelSection) => void;
 }
 
 const SAMPLE_DEPLOY_TX =
@@ -91,8 +95,18 @@ export default function DeploymentIntelPanel({
   activities,
   onInspectRealm,
   onJumpToAuditTab,
+  activeSection,
+  onSelectSection,
 }: DeploymentIntelPanelProps) {
-  const [section, setSection] = React.useState<"verify" | "tx" | "timeline">("verify");
+  const [internalSection, setInternalSection] = React.useState<IntelSection>("verify");
+  const section = activeSection ?? internalSection;
+  const setSection = React.useCallback(
+    (next: IntelSection) => {
+      setInternalSection(next);
+      onSelectSection?.(next);
+    },
+    [onSelectSection]
+  );
 
   // 1. Source Verification SHA-256 comparison
   const [localExactHash, setLocalExactHash] = React.useState("");
@@ -191,6 +205,54 @@ export default function DeploymentIntelPanel({
     if (!auditHistory?.items) return [];
     return [...auditHistory.items].sort((a, b) => a.revision - b.revision);
   }, [auditHistory]);
+
+  // Auto-populate live Onyx-1 data when opening a sub-view (runs at most once per empty panel)
+  const autoVerifyTriggeredRef = React.useRef(false);
+  const autoTxTriggeredRef = React.useRef(false);
+  const autoTimelineTriggeredRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (section === "verify" && !inspection?.primarySource && !autoVerifyTriggeredRef.current) {
+      autoVerifyTriggeredRef.current = true;
+      void onInspectRealm(registryRealm || DEFAULT_REGISTRY_REALM);
+    }
+  }, [section, inspection?.primarySource, onInspectRealm, registryRealm]);
+
+  React.useEffect(() => {
+    if (section !== "tx" || txBreakdown || autoTxTriggeredRef.current) return;
+    autoTxTriggeredRef.current = true;
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetchGnoTxBreakdown(txInput.trim() || SAMPLE_DEPLOY_TX);
+        if (active) setTxBreakdown(res);
+      } catch (err) {
+        if (active) setTxError(err instanceof Error ? err.message : "Failed to inspect Onyx-1 transaction");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [section, txBreakdown, txInput]);
+
+  React.useEffect(() => {
+    if (section !== "timeline" || auditHistory || autoTimelineTriggeredRef.current) return;
+    autoTimelineTriggeredRef.current = true;
+    let active = true;
+    void (async () => {
+      const tgt = auditTarget.trim() || DEFAULT_REGISTRY_REALM;
+      const reg = (registryRealm || DEFAULT_REGISTRY_REALM).trim();
+      try {
+        const res = await fetchAuditHistoryPage(reg, tgt, 0, 20);
+        if (active) setAuditHistory(res);
+      } catch (err) {
+        if (active) setTimelineError(err instanceof Error ? err.message : "Failed to query GetAuditHistoryPage()");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [section, auditHistory, auditTarget, registryRealm]);
 
   return (
     <div className="space-y-2.5 font-sans text-xs">
