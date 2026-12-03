@@ -7,6 +7,7 @@ import type { NextRequest } from "next/server";
 import {
   AI_CREDIT_COSTS,
   DEFAULT_FREE_CREDITS,
+  MAX_WALLET_CREDITS_CAP,
   PLAN_TIERS,
   REALMFORGE_TREASURY_ADDRESS,
   type PlanTierId,
@@ -314,9 +315,18 @@ local ttl    = tonumber(ARGV[5])
 local syncIp = ARGV[6]
 local isWallet = string.sub(qKey, 1, 7) == "rf:q:w:"
 
-local baseRaw = redis.call("GET", qKey) or redis.call("GET", ipKey)
+-- Strict ledger isolation: wallet ledgers NEVER inherit anonymous IP credits.
+local baseRaw
+if isWallet then
+  baseRaw = redis.call("GET", qKey)
+else
+  baseRaw = redis.call("GET", ipKey)
+end
 local base = tonumber(baseRaw) or defVal
-local nextVal = math.min(maxCap, base + addVal)
+if base + addVal > maxCap then
+  return {-1, base}
+end
+local nextVal = base + addVal
 if isWallet then
   redis.call("SET", qKey, nextVal)
   redis.call("SET", tKey, newTier)
@@ -327,11 +337,11 @@ end
 if syncIp == "1" then
   redis.call("SET", ipKey, nextVal, "EX", ttl)
 end
-return nextVal
+return {1, nextVal}
 `;
 
-// Single atomic Redis EVAL: verifies TX has never been claimed, stores a PERMANENT claim record
-// AND permanent paid wallet credit/tier state (no 30-day expiration on paid balances).
+// Single atomic Redis EVAL: verifies TX has never been claimed, enforces wallet ledger isolation
+// and balance capacity BEFORE locking claimKey, and grants permanent paid wallet credits atomically.
 const LUA_ATOMIC_CLAIM_AND_GRANT = `
 local claimKey = KEYS[1]
 local qKey     = KEYS[2]
@@ -350,9 +360,17 @@ if redis.call("EXISTS", claimKey) == 1 then
   return {0, 0}
 end
 
-local baseRaw = redis.call("GET", qKey) or redis.call("GET", ipKey)
+local baseRaw
+if isWallet then
+  baseRaw = redis.call("GET", qKey)
+else
+  baseRaw = redis.call("GET", ipKey)
+end
 local base = tonumber(baseRaw) or defVal
-local nextVal = math.min(maxCap, base + addVal)
+if base + addVal > maxCap then
+  return {2, base}
+end
+local nextVal = base + addVal
 redis.call("SET", claimKey, claimVal)
 if isWallet then
   redis.call("SET", qKey, nextVal)
@@ -849,18 +867,25 @@ export async function grantVerifiedCreditsInLedger(params: {
   assertPersistentStorageReady("credit-grant");
   const cleanWallet = (params.walletAddress || "").trim().toLowerCase();
   const ledgerKey = cleanWallet ? `w:${cleanWallet}` : params.ipKey;
-  const maxCap = params.maxCap ?? 2_000_000;
+  const maxCap = params.maxCap ?? MAX_WALLET_CREDITS_CAP;
   const addVal = Math.max(0, Math.floor(params.addCredits));
   const syncIp = cleanWallet ? "0" : "1";
 
   if (isRedisConfigured()) {
-    const nextVal = await redisEval<number>(
+    const res = await redisEval<[number, number]>(
       LUA_ATOMIC_GRANT_QUOTA,
       [`rf:q:${ledgerKey}`, `rf:t:${ledgerKey}`, `rf:q:${params.ipKey}`],
       [DEFAULT_FREE_CREDITS, addVal, maxCap, params.tierId, TTL_30_DAYS_SEC, syncIp]
     );
+    const status = Array.isArray(res) ? Number(res[0]) : 1;
+    const val = Array.isArray(res) ? Number(res[1]) : Number(res);
+    if (status < 0) {
+      throw new Error(
+        `Credit balance cap (${maxCap.toLocaleString()}) would be exceeded (current ${val.toLocaleString()} + ${addVal.toLocaleString()}).`
+      );
+    }
     return {
-      remaining: Number(nextVal) || addVal,
+      remaining: Math.max(0, val || addVal),
       tier: params.tierId,
       wallet: cleanWallet,
       exp: Date.now() + 7 * 86_400_000,
@@ -871,10 +896,13 @@ export async function grantVerifiedCreditsInLedger(params: {
     const base =
       typeof store.quotas[ledgerKey] === "number"
         ? store.quotas[ledgerKey]
-        : typeof store.quotas[params.ipKey] === "number"
-        ? store.quotas[params.ipKey]
         : DEFAULT_FREE_CREDITS;
-    const nextRemaining = Math.min(maxCap, base + addVal);
+    if (base + addVal > maxCap) {
+      throw new Error(
+        `Credit balance cap (${maxCap.toLocaleString()}) would be exceeded (current ${base.toLocaleString()} + ${addVal.toLocaleString()}).`
+      );
+    }
+    const nextRemaining = base + addVal;
     store.quotas[ledgerKey] = nextRemaining;
     store.tiers[ledgerKey] = params.tierId;
     if (!cleanWallet) {
@@ -942,14 +970,17 @@ export async function atomicClaimTxAndGrantCredits(params: {
   tierId: PlanTierId;
   addCredits: number;
   maxCap?: number;
-}): Promise<{ ok: true; payload: QuotaTokenPayload } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; payload: QuotaTokenPayload }
+  | { ok: false; error: string; capacityExceeded?: boolean }
+> {
   assertPersistentStorageReady("atomic-tx-claim-and-grant");
   const cleanWallet = params.walletAddress.trim().toLowerCase();
   if (!cleanWallet) {
     return { ok: false, error: "Authenticated wallet address required for payment credit grant." };
   }
   const ledgerKey = `w:${cleanWallet}`;
-  const maxCap = params.maxCap ?? 2_000_000;
+  const maxCap = params.maxCap ?? MAX_WALLET_CREDITS_CAP;
   const addVal = Math.max(0, Math.floor(params.addCredits));
 
   if (isRedisConfigured()) {
@@ -967,7 +998,16 @@ export async function atomicClaimTxAndGrantCredits(params: {
           "0",
         ]
       );
-      if (!Array.isArray(res) || Number(res[0]) !== 1) {
+      const code = Array.isArray(res) ? Number(res[0]) : 0;
+      if (code === 2) {
+        const curBal = Math.max(0, Number(res[1]) || 0);
+        return {
+          ok: false,
+          capacityExceeded: true,
+          error: `Wallet credit cap (${maxCap.toLocaleString()}) would be exceeded (current ${curBal.toLocaleString()} + ${addVal.toLocaleString()}). TX was not claimed; spend existing credits first.`,
+        };
+      }
+      if (code !== 1) {
         return { ok: false, error: "Transaction hash already claimed." };
       }
       return {
@@ -996,10 +1036,15 @@ export async function atomicClaimTxAndGrantCredits(params: {
     const base =
       typeof store.quotas[ledgerKey] === "number"
         ? store.quotas[ledgerKey]
-        : typeof store.quotas[params.ipKey] === "number"
-        ? store.quotas[params.ipKey]
         : DEFAULT_FREE_CREDITS;
-    const nextRemaining = Math.min(maxCap, base + addVal);
+    if (base + addVal > maxCap) {
+      return {
+        ok: false as const,
+        capacityExceeded: true,
+        error: `Wallet credit cap (${maxCap.toLocaleString()}) would be exceeded (current ${base.toLocaleString()} + ${addVal.toLocaleString()}). TX was not claimed; spend existing credits first.`,
+      };
+    }
+    const nextRemaining = base + addVal;
     store.claimedTxHashes[params.hashParam] = params.record;
     store.quotas[ledgerKey] = nextRemaining;
     store.tiers[ledgerKey] = params.tierId;

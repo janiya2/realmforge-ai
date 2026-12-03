@@ -26,6 +26,7 @@ export const REALMFORGE_TREASURY_ADDRESS =
   process.env.NEXT_PUBLIC_GNOFORGE_TREASURY_ADDRESS ||
   "g19k7j3ukvsmu3jm8wqre6xm5z3ewdzef6pz7pgh";
 export const DEFAULT_FREE_CREDITS = 10_000;
+export const MAX_WALLET_CREDITS_CAP = 2_000_000;
 
 export type CreditSpendKind =
   | "chat"

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PLAN_TIERS, type PlanTierId } from "@/lib/wallet-vault";
+import { MAX_WALLET_CREDITS_CAP, PLAN_TIERS, type PlanTierId } from "@/lib/wallet-vault";
 import {
   QUOTA_COOKIE_NAME,
   atomicClaimTxAndGrantCredits,
@@ -81,6 +81,22 @@ export async function POST(req: NextRequest) {
     const authCookie = readWalletAuthCookie(req);
 
     if (body.mode === "hackathon") {
+      // Only credit a specific wallet ledger if the caller holds cryptographic wallet auth; otherwise credit IP ledger cleanly
+      const authedWallet =
+        walletAddress && authCookie?.wallet === walletAddress.toLowerCase()
+          ? authCookie.wallet
+          : "";
+      const curQuota = await peekAuthorizedQuota(req, authedWallet, authedWallet || undefined);
+      if (curQuota.payload.remaining + tier.credits > MAX_WALLET_CREDITS_CAP) {
+        return NextResponse.json(
+          {
+            verified: false,
+            error: `Credit balance cap (${MAX_WALLET_CREDITS_CAP.toLocaleString()}) would be exceeded (${curQuota.payload.remaining.toLocaleString()} + ${tier.credits.toLocaleString()}).`,
+          },
+          { status: 400 }
+        );
+      }
+
       const allowed = await checkHackathonGrantLimit(ipKey, 2);
       if (!allowed) {
         return NextResponse.json(
@@ -91,12 +107,6 @@ export async function POST(req: NextRequest) {
           { status: 429 }
         );
       }
-
-      // Only credit a specific wallet ledger if the caller holds cryptographic wallet auth; otherwise credit IP ledger cleanly
-      const authedWallet =
-        walletAddress && authCookie?.wallet === walletAddress.toLowerCase()
-          ? authCookie.wallet
-          : "";
 
       const nextPayload = await grantVerifiedCreditsInLedger({
         ipKey,
@@ -149,6 +159,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Pre-validate capacity BEFORE fetching/claiming Onyx TX so users never forfeit excess paid credits
+    const preWalletQuota = await peekAuthorizedQuota(req, authCookie.wallet, authCookie.wallet);
+    if (preWalletQuota.payload.remaining + tier.credits > MAX_WALLET_CREDITS_CAP) {
+      return NextResponse.json(
+        {
+          verified: false,
+          error: `Wallet credit cap (${MAX_WALLET_CREDITS_CAP.toLocaleString()}) would be exceeded (current ${preWalletQuota.payload.remaining.toLocaleString()} + ${tier.credits.toLocaleString()}). Spend credits before purchasing more.`,
+        },
+        { status: 400 }
+      );
+    }
+
     const check = await verifyOnyxBoostTx({
       txHash: body.txHash,
       tierId,
@@ -175,7 +197,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (!claimResult.ok) {
-      return NextResponse.json({ verified: false, error: claimResult.error }, { status: 409 });
+      return NextResponse.json(
+        { verified: false, error: claimResult.error },
+        { status: claimResult.capacityExceeded ? 400 : 409 }
+      );
     }
 
     const res = NextResponse.json({

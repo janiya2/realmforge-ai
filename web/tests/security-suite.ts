@@ -726,3 +726,82 @@ test("Final Backend Hardening: tx_result schema confirmation, provider-strict IP
     assert.equal(boundedRes.status, 413);
   }
 });
+
+test("Ledger Isolation & Cap Guard: anonymous IP credits never duplicate into wallets & cap overflow preserves TX", async () => {
+  // 1. Anonymous IP receives large Hackathon credits; new wallets MUST stay strictly isolated from ipKey
+  const sharedIpKey = `ip:198.51.100.${Math.floor(Math.random() * 150) + 20}`;
+  await grantVerifiedCreditsInLedger({
+    ipKey: sharedIpKey,
+    tierId: "pro",
+    addCredits: 500_000,
+  });
+
+  const walletA = generateCompressedKeyPair();
+  const walletB = generateCompressedKeyPair();
+  const txA = `0x${crypto.randomBytes(32).toString("hex").toUpperCase()}`;
+  const txB = `0x${crypto.randomBytes(32).toString("hex").toUpperCase()}`;
+
+  const grantA = await atomicClaimTxAndGrantCredits({
+    hashParam: txA,
+    record: { wallet: walletA.address, tier: "lite", height: "1595001", claimedAt: Date.now() },
+    ipKey: sharedIpKey,
+    walletAddress: walletA.address,
+    tierId: "lite",
+    addCredits: 40_000,
+  });
+  assert.equal(grantA.ok, true);
+  if (grantA.ok) {
+    // Starts cleanly at DEFAULT_FREE_CREDITS (10,000) + 40,000 = 50,000 (NOT 550,000 from sharedIpKey!)
+    assert.equal(grantA.payload.remaining, 50_000);
+  }
+
+  const grantB = await atomicClaimTxAndGrantCredits({
+    hashParam: txB,
+    record: { wallet: walletB.address, tier: "lite", height: "1595002", claimedAt: Date.now() },
+    ipKey: sharedIpKey,
+    walletAddress: walletB.address,
+    tierId: "lite",
+    addCredits: 40_000,
+  });
+  assert.equal(grantB.ok, true);
+  if (grantB.ok) {
+    assert.equal(grantB.payload.remaining, 50_000);
+  }
+
+  // 2. Balance cap (2,000,000) MUST reject excess credit grants BEFORE locking TX hash
+  const cappedWallet = generateCompressedKeyPair();
+  await grantVerifiedCreditsInLedger({
+    ipKey: sharedIpKey,
+    walletAddress: cappedWallet.address,
+    tierId: "pro",
+    addCredits: 1_940_000, // 10_000 default + 1_940_000 = 1_950_000
+  });
+
+  const capTx = `0x${crypto.randomBytes(32).toString("hex").toUpperCase()}`;
+  const overCapAttempt = await atomicClaimTxAndGrantCredits({
+    hashParam: capTx,
+    record: { wallet: cappedWallet.address, tier: "pro", height: "1595003", claimedAt: Date.now() },
+    ipKey: sharedIpKey,
+    walletAddress: cappedWallet.address,
+    tierId: "pro",
+    addCredits: 200_000, // 1_950_000 + 200_000 = 2_150_000 > 2_000_000
+  });
+  assert.equal(overCapAttempt.ok, false);
+  if (!overCapAttempt.ok) {
+    assert.equal(overCapAttempt.capacityExceeded, true);
+  }
+
+  // Because overCapAttempt did NOT lock capTx, a smaller tier fitting inside 2_000_000 succeeds cleanly
+  const fitsAttempt = await atomicClaimTxAndGrantCredits({
+    hashParam: capTx,
+    record: { wallet: cappedWallet.address, tier: "lite", height: "1595003", claimedAt: Date.now() },
+    ipKey: sharedIpKey,
+    walletAddress: cappedWallet.address,
+    tierId: "lite",
+    addCredits: 40_000, // 1_950_000 + 40_000 = 1_990_000 <= 2_000_000
+  });
+  assert.equal(fitsAttempt.ok, true);
+  if (fitsAttempt.ok) {
+    assert.equal(fitsAttempt.payload.remaining, 1_990_000);
+  }
+});

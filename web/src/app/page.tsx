@@ -57,6 +57,7 @@ import {
 import {
   AI_CREDIT_COSTS,
   DEFAULT_FREE_CREDITS,
+  MAX_WALLET_CREDITS_CAP,
   REALMFORGE_TREASURY_ADDRESS,
   PLAN_TIERS,
   deriveChatTitle,
@@ -1443,13 +1444,13 @@ export default function RealmForgeIdePage() {
     if (!addr) return;
     setUpgradingPlan(true);
     try {
-      // Ensure cryptographic wallet auth session BEFORE sending funds (required by server verification gate)
+      // Ensure cryptographic wallet auth session & check credit cap BEFORE sending funds
       const preStatusRes = await fetch("/api/credits/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "status", walletAddress: addr }),
       }).catch(() => null);
-      const preStatus = preStatusRes ? await preStatusRes.json().catch(() => ({})) : {};
+      let preStatus = preStatusRes ? await preStatusRes.json().catch(() => ({})) : {};
       if (!preStatus?.walletAuthenticated) {
         const silent = await tryGetSilentAdenaAccount(1500);
         const authed = await authenticateWalletChallenge({
@@ -1463,6 +1464,19 @@ export default function RealmForgeIdePage() {
             "Cryptographic wallet authentication was cancelled. Approve the free Adena signature challenge before upgrading."
           );
         }
+        const postAuthRes = await fetch("/api/credits/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "status", walletAddress: addr }),
+        }).catch(() => null);
+        preStatus = postAuthRes ? await postAuthRes.json().catch(() => ({})) : preStatus;
+      }
+
+      const currentServerBal = Number(preStatus?.serverRemaining ?? creditStateRef.current.remaining);
+      if (currentServerBal + meta.credits > MAX_WALLET_CREDITS_CAP) {
+        throw new Error(
+          `Wallet credit cap (${MAX_WALLET_CREDITS_CAP.toLocaleString()}) would be exceeded (balance ${currentServerBal.toLocaleString()} + ${meta.credits.toLocaleString()}). Spend existing credits before purchasing another pass.`
+        );
       }
 
       appendLog(
