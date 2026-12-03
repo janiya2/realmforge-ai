@@ -16,18 +16,24 @@ import {
 import {
   WALLET_AUTH_COOKIE_NAME,
   atomicAcquireTxClaimLock,
+  atomicClaimTxAndGrantCredits,
   buildAdenaArbitrarySignBytes,
+  checkAuthorizedRateLimit,
   consumeWalletNonceAtomic,
   decodeTxMessagesSummary,
   extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
+  getClientKey,
   grantVerifiedCreditsInLedger,
+  hasDedicatedHmacSecret,
   issueWalletNonceChallenge,
   pubkeyToGnoAddress,
+  readWalletAuthCookie,
   reserveAuthorizedQuotaSpend,
   resolveAuthenticatedLedgerKey,
   signAuditReportProvenance,
   signWalletAuthCookie,
+  validateProductionSecurityEnv,
   verifySecp256k1CompactSig,
 } from "../src/lib/server-guard";
 import { REALMFORGE_TREASURY_ADDRESS } from "../src/lib/wallet-vault";
@@ -450,4 +456,139 @@ func SumAndFormat(items []string) string {
   assert.ok(cleanReport.metrics.avlTrees > 0, "Expected avl.Tree detection in realmforge.gno");
   assert.ok(cleanReport.metrics.stringBuilders > 0, "Expected strings.Builder detection in realmforge.gno");
   assert.ok(cleanReport.findings.some((f) => f.id === "OPT-STR-LOOP"), "Expected genuine Render loop concat finding in realmforge.gno");
+});
+
+test("Hardening Issues #01, #03 & #06: rejects onchain_tx auth cookies, requires dedicated HMAC secret & Redis in prod", () => {
+  // 1. Legacy onchain_tx session cookie MUST be rejected even if validly signed with HMAC
+  const forgedLegacyCookie = signWalletAuthCookie({
+    wallet: "g1victimwallet0000000000000000000000000000",
+    method: "onchain_tx" as never,
+    nonceId: "0xdeadbeef",
+    iat: Date.now(),
+    exp: Date.now() + 60_000,
+  });
+  const legacyReq = {
+    headers: new Headers({ "x-forwarded-for": "198.51.100.44" }),
+    cookies: {
+      get: (name: string) =>
+        name === WALLET_AUTH_COOKIE_NAME ? { value: forgedLegacyCookie } : undefined,
+    },
+  } as unknown as NextRequest;
+  assert.equal(readWalletAuthCookie(legacyReq), null, "Must reject legacy onchain_tx cookies");
+
+  // Valid ecdsa_nonce cookie succeeds
+  const validNonceCookie = signWalletAuthCookie({
+    wallet: "g1validowner000000000000000000000000000000",
+    method: "ecdsa_nonce",
+    nonceId: "nonce-123",
+    iat: Date.now(),
+    exp: Date.now() + 60_000,
+  });
+  const validReq = {
+    headers: new Headers({ "x-forwarded-for": "198.51.100.44" }),
+    cookies: {
+      get: (name: string) =>
+        name === WALLET_AUTH_COOKIE_NAME ? { value: validNonceCookie } : undefined,
+    },
+  } as unknown as NextRequest;
+  assert.equal(
+    readWalletAuthCookie(validReq)?.wallet,
+    "g1validowner000000000000000000000000000000"
+  );
+
+  // 2. GEMINI_API_KEY alone does NOT count as a dedicated HMAC secret
+  assert.equal(
+    hasDedicatedHmacSecret({ NODE_ENV: "production", GEMINI_API_KEY: "AIzaSyFakeKey1234567890" }),
+    false
+  );
+  assert.equal(
+    hasDedicatedHmacSecret({
+      NODE_ENV: "production",
+      REALMFORGE_QUOTA_SECRET: "0123456789abcdef0123456789abcdef",
+    }),
+    true
+  );
+
+  // 3. Production fail-closed checks reject missing HMAC secret and missing Upstash Redis
+  const missingSecret = validateProductionSecurityEnv({
+    NODE_ENV: "production",
+    UPSTASH_REDIS_REST_URL: "https://example.upstash.io",
+    UPSTASH_REDIS_REST_TOKEN: "tok",
+    GEMINI_API_KEY: "should-never-fallback",
+  });
+  assert.equal(missingSecret.ok, false);
+
+  const missingRedis = validateProductionSecurityEnv({
+    NODE_ENV: "production",
+    REALMFORGE_QUOTA_SECRET: "0123456789abcdef0123456789abcdef",
+  });
+  assert.equal(missingRedis.ok, false);
+
+  const validProd = validateProductionSecurityEnv({
+    NODE_ENV: "production",
+    REALMFORGE_QUOTA_SECRET: "0123456789abcdef0123456789abcdef",
+    UPSTASH_REDIS_REST_URL: "https://example.upstash.io",
+    UPSTASH_REDIS_REST_TOKEN: "tok",
+  });
+  assert.equal(validProd.ok, true);
+});
+
+test("Hardening Issues #04 & #05: atomic claim+grant prevents split-brain & header rotation cannot bypass IP rate limit", async () => {
+  // 1. Issue #04: 3 concurrent claim+grant attempts for one txHash grant credits strictly ONCE
+  const owner = generateCompressedKeyPair();
+  const uniqueTx = `0x${crypto.randomBytes(32).toString("hex").toUpperCase()}`;
+  const results = await Promise.all([
+    atomicClaimTxAndGrantCredits({
+      hashParam: uniqueTx,
+      record: { wallet: owner.address, tier: "pro", height: "1590001", claimedAt: Date.now() },
+      ipKey: "ip:198.51.100.88",
+      walletAddress: owner.address,
+      tierId: "pro",
+      addCredits: 250_000,
+    }),
+    atomicClaimTxAndGrantCredits({
+      hashParam: uniqueTx,
+      record: { wallet: owner.address, tier: "pro", height: "1590001", claimedAt: Date.now() },
+      ipKey: "ip:198.51.100.88",
+      walletAddress: owner.address,
+      tierId: "pro",
+      addCredits: 250_000,
+    }),
+    atomicClaimTxAndGrantCredits({
+      hashParam: uniqueTx,
+      record: { wallet: owner.address, tier: "pro", height: "1590001", claimedAt: Date.now() },
+      ipKey: "ip:198.51.100.88",
+      walletAddress: owner.address,
+      tierId: "pro",
+      addCredits: 250_000,
+    }),
+  ]);
+  const wins = results.filter((r) => r.ok);
+  assert.equal(wins.length, 1, "Atomic claim+grant must succeed strictly once");
+  if (wins[0].ok) {
+    assert.ok(wins[0].payload.remaining >= 250_000 && wins[0].payload.remaining <= 260_000);
+  }
+
+  // 2. Issue #05: Spoofing different x-realmforge-wallet headers from same IP still hits IP limit
+  const testIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+  const spoofReq = (hdrWallet: string) =>
+    ({
+      headers: new Headers({
+        "x-forwarded-for": testIp,
+        "x-realmforge-wallet": hdrWallet,
+      }),
+      cookies: { get: () => undefined },
+    }) as unknown as NextRequest;
+
+  // Verify getClientKey ignores unauthenticated header completely
+  assert.equal(getClientKey(spoofReq("g1spoof000000000000000000000000000000000")), testIp);
+
+  const r1 = await checkAuthorizedRateLimit(spoofReq("g1fakeA"), "testscope", 3, 20);
+  const r2 = await checkAuthorizedRateLimit(spoofReq("g1fakeB"), "testscope", 3, 20);
+  const r3 = await checkAuthorizedRateLimit(spoofReq("g1fakeC"), "testscope", 3, 20);
+  const r4 = await checkAuthorizedRateLimit(spoofReq("g1fakeD"), "testscope", 3, 20);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.equal(r4.ok, false, "Header rotation must NOT bypass IP-based sliding rate limiter");
 });

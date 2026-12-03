@@ -23,7 +23,7 @@ export interface QuotaTokenPayload {
 
 export interface WalletAuthPayload {
   wallet: string;
-  method: "ecdsa_nonce" | "onchain_tx";
+  method: "ecdsa_nonce";
   nonceId: string;
   iat: number;
   exp: number;
@@ -64,19 +64,7 @@ interface LocalAtomicStore {
   hackathonGrants: Record<string, number[]>;
 }
 
-const EPHEMERAL_BOOT_SECRET = crypto.randomBytes(32).toString("hex");
-const HMAC_SECRET = crypto
-  .createHash("sha256")
-  .update(
-    `${
-      process.env.REALMFORGE_QUOTA_SECRET ||
-      process.env.GNOFORGE_QUOTA_SECRET ||
-      process.env.GEMINI_API_KEY ||
-      EPHEMERAL_BOOT_SECRET
-    }::realmforge-quota-v3`
-  )
-  .digest("hex");
-
+const DEV_FALLBACK_HMAC_SECRET = crypto.randomBytes(32).toString("hex");
 const UPSTASH_URL = (process.env.UPSTASH_REDIS_REST_URL || "").replace(/\/+$/, "");
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
 const LOCAL_STORE_PATH = path.join(os.tmpdir(), "realmforge-atomic-store-v3.json");
@@ -85,8 +73,74 @@ const TTL_30_DAYS_SEC = 30 * 86_400;
 let localMutex: Promise<void> = Promise.resolve();
 let memoryStore: LocalAtomicStore | null = null;
 
-export function isRedisConfigured(): boolean {
-  return Boolean(UPSTASH_URL && UPSTASH_TOKEN);
+export function isRedisConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const url = (env.UPSTASH_REDIS_REST_URL || "").trim();
+  const tok = (env.UPSTASH_REDIS_REST_TOKEN || "").trim();
+  return Boolean(url && tok);
+}
+
+export function hasDedicatedHmacSecret(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = (env.REALMFORGE_QUOTA_SECRET || env.GNOFORGE_QUOTA_SECRET || "").trim();
+  return explicit.length >= 16;
+}
+
+/**
+ * Enforces fail-closed security configuration in production runtime:
+ * - Dedicated HMAC secret (`REALMFORGE_QUOTA_SECRET` >= 16 chars; never reuses GEMINI_API_KEY)
+ * - Persistent Upstash Redis (disables `/tmp` fallback in serverless production)
+ */
+export function validateProductionSecurityEnv(
+  env: NodeJS.ProcessEnv = process.env
+): { ok: true } | { ok: false; error: string } {
+  if (env.NODE_ENV !== "production") {
+    return { ok: true };
+  }
+  if (!hasDedicatedHmacSecret(env)) {
+    return {
+      ok: false,
+      error:
+        "Production security fail-closed: dedicated REALMFORGE_QUOTA_SECRET (>=16 chars) is missing.",
+    };
+  }
+  if (!isRedisConfigured(env)) {
+    return {
+      ok: false,
+      error:
+        "Production security fail-closed: Upstash Redis configuration is required (tmp fallback disabled in production).",
+    };
+  }
+  return { ok: true };
+}
+
+function getEffectiveHmacSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = (env.REALMFORGE_QUOTA_SECRET || env.GNOFORGE_QUOTA_SECRET || "").trim();
+  if (explicit.length >= 16) {
+    return explicit;
+  }
+  if (env.NODE_ENV === "production") {
+    throw new Error(
+      "Production security fail-closed: dedicated REALMFORGE_QUOTA_SECRET (>=16 chars) is required."
+    );
+  }
+  return DEV_FALLBACK_HMAC_SECRET;
+}
+
+function getHmacKey(env: NodeJS.ProcessEnv = process.env): string {
+  return crypto
+    .createHash("sha256")
+    .update(`${getEffectiveHmacSecret(env)}::realmforge-quota-v3`)
+    .digest("hex");
+}
+
+function assertPersistentStorageReady(
+  operation: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (env.NODE_ENV === "production" && !isRedisConfigured(env)) {
+    throw new Error(
+      `Production persistence fail-closed for ${operation}: Upstash Redis is required in production.`
+    );
+  }
 }
 
 function emptyStore(): LocalAtomicStore {
@@ -259,9 +313,41 @@ end
 return nextVal
 `;
 
+// Single atomic Redis EVAL: verifies TX has never been claimed, stores a PERMANENT claim record
+// (no TTL expiration), and grants paid tier credits in one serialized transaction.
+const LUA_ATOMIC_CLAIM_AND_GRANT = `
+local claimKey = KEYS[1]
+local qKey     = KEYS[2]
+local tKey     = KEYS[3]
+local ipKey    = KEYS[4]
+local claimVal = ARGV[1]
+local defVal   = tonumber(ARGV[2])
+local addVal   = tonumber(ARGV[3])
+local maxCap   = tonumber(ARGV[4])
+local newTier  = ARGV[5]
+local quotaTtl = tonumber(ARGV[6])
+local syncIp   = ARGV[7]
+
+if redis.call("EXISTS", claimKey) == 1 then
+  return {0, 0}
+end
+
+local baseRaw = redis.call("GET", qKey) or redis.call("GET", ipKey)
+local base = tonumber(baseRaw) or defVal
+local nextVal = math.min(maxCap, base + addVal)
+redis.call("SET", claimKey, claimVal)
+redis.call("SET", qKey, nextVal, "EX", quotaTtl)
+redis.call("SET", tKey, newTier, "EX", quotaTtl)
+if syncIp == "1" then
+  redis.call("SET", ipKey, nextVal, "EX", quotaTtl)
+end
+return {1, nextVal}
+`;
+
 function signHmacToken<T extends object>(payload: T): string {
+  const secret = getHmacKey();
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", HMAC_SECRET).update(encoded).digest("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
   return `${encoded}.${sig}`;
 }
 
@@ -270,7 +356,12 @@ function readHmacToken<T extends { exp?: number }>(raw?: string): T | null {
   const [encoded, sig] = raw.split(".");
   if (!encoded || !sig) return null;
 
-  const expectedSig = crypto.createHmac("sha256", HMAC_SECRET).update(encoded).digest("base64url");
+  let expectedSig: string;
+  try {
+    expectedSig = crypto.createHmac("sha256", getHmacKey()).update(encoded).digest("base64url");
+  } catch {
+    return null;
+  }
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
@@ -323,7 +414,12 @@ export function signWalletAuthCookie(payload: WalletAuthPayload): string {
 
 export function readWalletAuthCookie(req: NextRequest): WalletAuthPayload | null {
   const parsed = readHmacToken<WalletAuthPayload>(req.cookies.get(WALLET_AUTH_COOKIE_NAME)?.value);
-  if (!parsed || typeof parsed.wallet !== "string" || !parsed.wallet.trim()) {
+  if (
+    !parsed ||
+    parsed.method !== "ecdsa_nonce" ||
+    typeof parsed.wallet !== "string" ||
+    !parsed.wallet.trim()
+  ) {
     return null;
   }
   return {
@@ -338,17 +434,14 @@ export function getClientIp(req: NextRequest): string {
   return fwd || realIp || "local";
 }
 
-export function getClientKey(req: NextRequest, walletAddress?: string): string {
+/**
+ * Returns the rate-limit client key anchored strictly to trusted network IP or cryptographically
+ * authenticated wallet session (NEVER accepts unverified wallet headers).
+ */
+export function getClientKey(req: NextRequest): string {
   const ip = getClientIp(req);
-  const wallet = (
-    walletAddress ||
-    req.headers.get("x-realmforge-wallet") ||
-    req.headers.get("x-gnoforge-wallet") ||
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  return wallet ? `${ip}:${wallet}` : ip;
+  const auth = readWalletAuthCookie(req);
+  return auth ? `${ip}:${auth.wallet}` : ip;
 }
 
 export async function checkSlidingRateLimit(
@@ -356,6 +449,7 @@ export async function checkSlidingRateLimit(
   maxPerMinute = 15,
   maxPerHour = 90
 ): Promise<{ ok: true } | { ok: false; retryAfterSec: number }> {
+  assertPersistentStorageReady("rate-limiting");
   if (isRedisConfigured()) {
     const res = await redisEval<[number, number]>(
       LUA_SLIDING_RATE,
@@ -388,7 +482,39 @@ export async function checkSlidingRateLimit(
   });
 }
 
+/**
+ * Enforces an independent IP-based sliding rate limit first (immune to wallet header rotation),
+ * and additionally enforces an authenticated-wallet rate limit when an `ecdsa_nonce` session exists.
+ */
+export async function checkAuthorizedRateLimit(
+  req: NextRequest,
+  scope: string,
+  ipMaxPerMin = 15,
+  ipMaxPerHr = 90,
+  walletMaxPerMin = ipMaxPerMin,
+  walletMaxPerHr = ipMaxPerHr
+): Promise<{ ok: true } | { ok: false; retryAfterSec: number }> {
+  const ip = getClientIp(req);
+  const ipCheck = await checkSlidingRateLimit(`${scope}:ip:${ip}`, ipMaxPerMin, ipMaxPerHr);
+  if (!ipCheck.ok) {
+    return ipCheck;
+  }
+  const auth = readWalletAuthCookie(req);
+  if (auth) {
+    const walletCheck = await checkSlidingRateLimit(
+      `${scope}:w:${auth.wallet}`,
+      walletMaxPerMin,
+      walletMaxPerHr
+    );
+    if (!walletCheck.ok) {
+      return walletCheck;
+    }
+  }
+  return { ok: true };
+}
+
 export async function checkHackathonGrantLimit(ipKey: string, maxPerDay = 2): Promise<boolean> {
+  assertPersistentStorageReady("hackathon-grant-limit");
   if (isRedisConfigured()) {
     const dayKey = `rf:hackday:${ipKey}`;
     const count = await redisCommand<number>(["INCR", dayKey]);
@@ -457,6 +583,7 @@ export async function reserveAuthorizedQuotaSpend(
   });
   const effectiveWallet = walletAuthenticated && authenticatedWallet ? authenticatedWallet : "";
 
+  assertPersistentStorageReady("quota-reserve");
   if (isRedisConfigured()) {
     const res = await redisEval<[number, number, string]>(
       LUA_ATOMIC_RESERVE_QUOTA,
@@ -514,6 +641,7 @@ export async function reserveAuthorizedQuotaSpend(
 
 export async function refundAuthorizedQuotaSpend(ledgerKey: string, cost: number): Promise<number> {
   if (cost <= 0) return 0;
+  assertPersistentStorageReady("quota-refund");
   if (isRedisConfigured()) {
     return redisCommand<number>(["INCRBY", `rf:q:${ledgerKey}`, Math.floor(cost)]);
   }
@@ -559,6 +687,7 @@ export async function grantVerifiedCreditsInLedger(params: {
   addCredits: number;
   maxCap?: number;
 }): Promise<QuotaTokenPayload> {
+  assertPersistentStorageReady("credit-grant");
   const cleanWallet = (params.walletAddress || "").trim().toLowerCase();
   const ledgerKey = cleanWallet ? `w:${cleanWallet}` : params.ipKey;
   const maxCap = params.maxCap ?? 2_000_000;
@@ -603,13 +732,14 @@ export async function grantVerifiedCreditsInLedger(params: {
 }
 
 /**
- * Atomic single-use TX claim lock using `SET NX EX` on Redis (or mutex-serialized lock locally).
- * Prevents concurrent duplicate claim attacks across serverless instances; fails closed if Redis errors.
+ * Atomic single-use TX claim lock using permanent `SET NX` (no TTL expiration) on Redis.
+ * Prevents replay attacks permanently across restarts and serverless instances; fails closed in prod without Redis.
  */
 export async function atomicAcquireTxClaimLock(
   hashParam: string,
   record: ClaimRecord
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  assertPersistentStorageReady("tx-claim-lock");
   if (isRedisConfigured()) {
     try {
       const res = await redisCommand<string | null>([
@@ -617,8 +747,6 @@ export async function atomicAcquireTxClaimLock(
         `rf:txclaim:${hashParam}`,
         JSON.stringify(record),
         "NX",
-        "EX",
-        TTL_30_DAYS_SEC,
       ]);
       if (res !== "OK") {
         return { ok: false, error: "Transaction hash already claimed." };
@@ -643,10 +771,96 @@ export async function atomicAcquireTxClaimLock(
   });
 }
 
+/**
+ * Executes TX claim lock (permanent) + credit grant inside a single atomic Redis Lua transaction
+ * (or mutex-serialized local ledger). Eliminates split-brain states where a TX is claimed without credits.
+ */
+export async function atomicClaimTxAndGrantCredits(params: {
+  hashParam: string;
+  record: ClaimRecord;
+  ipKey: string;
+  walletAddress: string;
+  tierId: PlanTierId;
+  addCredits: number;
+  maxCap?: number;
+}): Promise<{ ok: true; payload: QuotaTokenPayload } | { ok: false; error: string }> {
+  assertPersistentStorageReady("atomic-tx-claim-and-grant");
+  const cleanWallet = params.walletAddress.trim().toLowerCase();
+  if (!cleanWallet) {
+    return { ok: false, error: "Authenticated wallet address required for payment credit grant." };
+  }
+  const ledgerKey = `w:${cleanWallet}`;
+  const maxCap = params.maxCap ?? 2_000_000;
+  const addVal = Math.max(0, Math.floor(params.addCredits));
+
+  if (isRedisConfigured()) {
+    try {
+      const res = await redisEval<[number, number]>(
+        LUA_ATOMIC_CLAIM_AND_GRANT,
+        [`rf:txclaim:${params.hashParam}`, `rf:q:${ledgerKey}`, `rf:t:${ledgerKey}`, `rf:q:${params.ipKey}`],
+        [
+          JSON.stringify(params.record),
+          DEFAULT_FREE_CREDITS,
+          addVal,
+          maxCap,
+          params.tierId,
+          TTL_30_DAYS_SEC,
+          "0",
+        ]
+      );
+      if (!Array.isArray(res) || Number(res[0]) !== 1) {
+        return { ok: false, error: "Transaction hash already claimed." };
+      }
+      return {
+        ok: true,
+        payload: {
+          remaining: Math.max(0, Number(res[1]) || addVal),
+          tier: params.tierId,
+          wallet: cleanWallet,
+          exp: Date.now() + 7 * 86_400_000,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Atomic payment claim unavailable (fail-closed): ${
+          err instanceof Error ? err.message : "Redis error"
+        }`,
+      };
+    }
+  }
+
+  return withLocalAtomicLock((store) => {
+    if (store.claimedTxHashes[params.hashParam]) {
+      return { ok: false as const, error: "Transaction hash already claimed." };
+    }
+    const base =
+      typeof store.quotas[ledgerKey] === "number"
+        ? store.quotas[ledgerKey]
+        : typeof store.quotas[params.ipKey] === "number"
+        ? store.quotas[params.ipKey]
+        : DEFAULT_FREE_CREDITS;
+    const nextRemaining = Math.min(maxCap, base + addVal);
+    store.claimedTxHashes[params.hashParam] = params.record;
+    store.quotas[ledgerKey] = nextRemaining;
+    store.tiers[ledgerKey] = params.tierId;
+    return {
+      ok: true as const,
+      payload: {
+        remaining: nextRemaining,
+        tier: params.tierId,
+        wallet: cleanWallet,
+        exp: Date.now() + 7 * 86_400_000,
+      },
+    };
+  });
+}
+
 export async function issueWalletNonceChallenge(
   walletAddress: string,
   ttlMs = 300_000
 ): Promise<{ nonce: string; expiresAt: number; message: string }> {
+  assertPersistentStorageReady("nonce-challenge");
   const cleanWallet = walletAddress.trim().toLowerCase();
   const nonce = crypto.randomBytes(24).toString("hex");
   const expiresAt = Date.now() + ttlMs;
@@ -678,6 +892,7 @@ export async function consumeWalletNonceAtomic(
   nonce: string,
   expectedWallet: string
 ): Promise<boolean> {
+  assertPersistentStorageReady("nonce-consume");
   const cleanNonce = nonce.trim();
   const cleanWallet = expectedWallet.trim().toLowerCase();
   if (!cleanNonce || !cleanWallet) return false;
@@ -708,7 +923,7 @@ export function signAuditReportProvenance(params: {
   model: string;
 }): string {
   const message = `${params.sourceHash}|${params.reportHash}|${params.score}|${params.model}`;
-  const hex = crypto.createHmac("sha256", HMAC_SECRET).update(message).digest("hex");
+  const hex = crypto.createHmac("sha256", getHmacKey()).update(message).digest("hex");
   return `hmac-sha256:${hex.slice(0, 32)}`;
 }
 
@@ -1173,11 +1388,19 @@ function normalizeOnyxTxHashParam(rawHash: string): string | null {
 export async function verifyOnyxBoostTx(params: {
   txHash: string;
   tierId: PlanTierId;
-  walletAddress?: string;
-}): Promise<{ ok: true; height: string; senderAddress: string } | { ok: false; error: string }> {
+  walletAddress: string;
+}): Promise<
+  | { ok: true; height: string; senderAddress: string; hashParam: string }
+  | { ok: false; error: string }
+> {
   const tier = PLAN_TIERS[params.tierId];
   if (!tier || tier.ugnotCost <= 0) {
     return { ok: false, error: "Invalid paid tier specified." };
+  }
+
+  const expectedSender = params.walletAddress.trim().toLowerCase();
+  if (!expectedSender) {
+    return { ok: false, error: "Authenticated wallet address is required." };
   }
 
   const hashParam = normalizeOnyxTxHashParam(params.txHash);
@@ -1221,52 +1444,39 @@ export async function verifyOnyxBoostTx(params: {
   }
 
   const expectedRecipient = REALMFORGE_TREASURY_ADDRESS.trim().toLowerCase();
-  const expectedSender = params.walletAddress?.trim().toLowerCase();
 
   const matchingSend = sends.find((msg) => {
     const toOk = msg.toAddress.toLowerCase() === expectedRecipient;
     const amountOk = msg.ugnotAmount >= tier.ugnotCost;
-    const fromOk = !expectedSender || msg.fromAddress.toLowerCase() === expectedSender;
+    const fromOk = msg.fromAddress.toLowerCase() === expectedSender;
     return toOk && amountOk && fromOk;
   });
 
   if (!matchingSend) {
     return {
       ok: false,
-      error: `Structured MsgSend check failed: expected >=${tier.ugnotCost}ugnot from ${
-        params.walletAddress || "wallet"
-      } to ${REALMFORGE_TREASURY_ADDRESS}.`,
+      error: `Structured MsgSend check failed: expected >=${tier.ugnotCost}ugnot from authenticated ${expectedSender} to ${REALMFORGE_TREASURY_ADDRESS}.`,
     };
   }
 
-  // Verify embedded secp256k1 public key derives directly to matchingSend.fromAddress
+  // Verify embedded secp256k1 public key derives directly to authenticated sender
   const { signatures } = extractTxSignaturesAndMemo(txBytes);
   const signerMatch = signatures.some(
     (s) =>
       s.signatureBytes.length === 64 &&
-      s.derivedAddress?.toLowerCase() === matchingSend.fromAddress.toLowerCase()
+      s.derivedAddress?.toLowerCase() === expectedSender
   );
   if (!signerMatch) {
     return {
       ok: false,
-      error: "Transaction Secp256k1 signature public key does not match sender Bech32 address.",
+      error: "Transaction Secp256k1 signature public key does not match authenticated Bech32 address.",
     };
-  }
-
-  // Atomic NX lock prevents concurrent replay across multiple serverless instances; fails closed on Redis outage
-  const lock = await atomicAcquireTxClaimLock(hashParam, {
-    wallet: matchingSend.fromAddress,
-    tier: params.tierId,
-    height: String(json.result.height || ""),
-    claimedAt: Date.now(),
-  });
-  if (!lock.ok) {
-    return { ok: false, error: lock.error };
   }
 
   return {
     ok: true,
     height: String(json.result.height || ""),
-    senderAddress: matchingSend.fromAddress,
+    senderAddress: matchingSend.fromAddress.toLowerCase(),
+    hashParam,
   };
 }

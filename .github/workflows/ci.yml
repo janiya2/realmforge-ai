@@ -21,6 +21,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gnolang/gno
+          ref: 67e7dbf08dcf12ed9d3f38240377a5d76397530d
           fetch-depth: 1
           path: gno-core
 

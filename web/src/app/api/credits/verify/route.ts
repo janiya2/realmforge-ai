@@ -2,16 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { PLAN_TIERS, type PlanTierId } from "@/lib/wallet-vault";
 import {
   QUOTA_COOKIE_NAME,
-  WALLET_AUTH_COOKIE_NAME,
+  atomicClaimTxAndGrantCredits,
+  checkAuthorizedRateLimit,
   checkHackathonGrantLimit,
-  checkSlidingRateLimit,
   getClientIp,
-  getClientKey,
   grantVerifiedCreditsInLedger,
   peekAuthorizedQuota,
   readWalletAuthCookie,
   signQuotaCookie,
-  signWalletAuthCookie,
   verifyOnyxBoostTx,
 } from "@/lib/server-guard";
 
@@ -32,6 +30,13 @@ export async function POST(req: NextRequest) {
     ).trim();
 
     if (body.mode === "status") {
+      const statusRate = await checkAuthorizedRateLimit(req, "verify-status", 30, 240);
+      if (!statusRate.ok) {
+        return NextResponse.json(
+          { error: "Too many status checks. Retry shortly." },
+          { status: 429, headers: { "Retry-After": String(statusRate.retryAfterSec) } }
+        );
+      }
       const auth = await peekAuthorizedQuota(req, walletAddress);
       const res = NextResponse.json({
         verified: true,
@@ -55,8 +60,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Select Lite, Starter, or Pro tier." }, { status: 400 });
     }
 
-    const clientKey = getClientKey(req, walletAddress);
-    const rate = await checkSlidingRateLimit(`verify:${clientKey}`, 10, 40);
+    // Independent IP-first rate limiter (plus authenticated wallet check); never trusts unverified wallet headers
+    const rate = await checkAuthorizedRateLimit(req, "verify", 10, 40);
     if (!rate.ok) {
       return NextResponse.json(
         { error: "Too many verification requests. Please retry shortly." },
@@ -66,6 +71,7 @@ export async function POST(req: NextRequest) {
 
     const tier = PLAN_TIERS[tierId];
     const ipKey = `ip:${getClientIp(req)}`;
+    const authCookie = readWalletAuthCookie(req);
 
     if (body.mode === "hackathon") {
       const allowed = await checkHackathonGrantLimit(ipKey, 2);
@@ -80,7 +86,6 @@ export async function POST(req: NextRequest) {
       }
 
       // Only credit a specific wallet ledger if the caller holds cryptographic wallet auth; otherwise credit IP ledger cleanly
-      const authCookie = readWalletAuthCookie(req);
       const authedWallet =
         walletAddress && authCookie?.wallet === walletAddress.toLowerCase()
           ? authCookie.wallet
@@ -115,30 +120,57 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Strict security gate (Issue #01 fix): public blockchain txHash alone NEVER authenticates a wallet.
+    // Caller MUST already hold a cryptographic Adena challenge session matching the sender address.
+    if (!authCookie) {
+      return NextResponse.json(
+        {
+          verified: false,
+          error:
+            "Cryptographic wallet session required before verifying on-chain payments. Connect Adena and approve the free wallet signature challenge first.",
+        },
+        { status: 401 }
+      );
+    }
+
+    if (walletAddress && walletAddress.toLowerCase() !== authCookie.wallet) {
+      return NextResponse.json(
+        {
+          verified: false,
+          error: "Authenticated wallet session does not match requested walletAddress.",
+        },
+        { status: 403 }
+      );
+    }
+
     const check = await verifyOnyxBoostTx({
       txHash: body.txHash,
       tierId,
-      walletAddress,
+      walletAddress: authCookie.wallet,
     });
 
     if (!check.ok) {
       return NextResponse.json({ verified: false, error: check.error }, { status: 400 });
     }
 
-    const nextPayload = await grantVerifiedCreditsInLedger({
+    // Single atomic Redis EVAL: permanent TX claim lock + credit grant execute together (zero split-brain risk)
+    const claimResult = await atomicClaimTxAndGrantCredits({
+      hashParam: check.hashParam,
+      record: {
+        wallet: check.senderAddress,
+        tier: tierId,
+        height: check.height,
+        claimedAt: Date.now(),
+      },
       ipKey,
       walletAddress: check.senderAddress,
       tierId,
       addCredits: tier.credits,
     });
 
-    const walletAuthToken = signWalletAuthCookie({
-      wallet: check.senderAddress.toLowerCase(),
-      method: "onchain_tx",
-      nonceId: body.txHash,
-      iat: Date.now(),
-      exp: Date.now() + 7 * 86_400_000,
-    });
+    if (!claimResult.ok) {
+      return NextResponse.json({ verified: false, error: claimResult.error }, { status: 409 });
+    }
 
     const res = NextResponse.json({
       verified: true,
@@ -146,15 +178,9 @@ export async function POST(req: NextRequest) {
       height: check.height,
       tier: tierId,
       walletAuthenticated: true,
-      serverRemaining: nextPayload.remaining,
+      serverRemaining: claimResult.payload.remaining,
     });
-    res.cookies.set(WALLET_AUTH_COOKIE_NAME, walletAuthToken, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 86400,
-    });
-    res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(nextPayload), {
+    res.cookies.set(QUOTA_COOKIE_NAME, signQuotaCookie(claimResult.payload), {
       httpOnly: true,
       sameSite: "lax",
       path: "/",

@@ -415,7 +415,7 @@ export default function RealmForgeIdePage() {
       badge: "Core IDE · Command Bar",
       title: "Onyx-1 Command Bar, Mode Switcher & Live Telemetry",
       description:
-        "Switch seamlessly between Code IDE, Token Studio, and Deploy & Run modes. Monitor live Onyx-1 block height, run 1-click static checks, or toggle panels cleanly.",
+        "Switch seamlessly between Code IDE, Token Studio, and Deploy & Run modes. Monitor live Onyx-1 block height, run 1-click Static Checks (real 'gno test' runs in GitHub CI), or toggle panels cleanly.",
       highlights: [
         "Real-time Onyx-1 RPC status & bottom telemetry bar (Zero Web2 DB)",
         "Resizable panels & Quick Mode Switcher built for rapid Gno development",
@@ -477,8 +477,8 @@ export default function RealmForgeIdePage() {
       description:
         "Profiles storage & memory bottlenecks: detects map[k]v vs avl.Tree, loop += vs strings.Builder, ufmt.Sprintf in loops, and delivers a 1-click AI code patch.",
       highlights: [
-        "Instant free GnoVM Efficiency Score (0-100) + Maintainability Grade (A-D)",
-        "Optional RealmAI deep pass (-300 cr) lets you apply optimizations straight to editor",
+        "Instant free Static Pattern Score (0-100) + Maintainability Grade (A-D)",
+        "Optional RealmAI deep pass (-300 cr) validates & re-audits changes automatically",
       ],
     },
     {
@@ -915,31 +915,11 @@ export default function RealmForgeIdePage() {
           "info",
           `Restored Wallet Vault for ${addr.slice(0, 6)}…${addr.slice(-4)} (${existingVault.activities.length} tx logs, ${existingVault.messages.length} AI msgs).`
         );
-        const statusRes = await fetch("/api/credits/verify", {
+        await fetch("/api/credits/verify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ mode: "status", walletAddress: addr }),
         }).catch(() => null);
-        const statusData = statusRes ? await statusRes.json().catch(() => ({})) : {};
-
-        const paidPlanTx = existingVault.activities.find((a) => a.kind === "plan" && a.txHash);
-        if (
-          !statusData?.walletAuthenticated &&
-          existingVault.planTier &&
-          existingVault.planTier !== "free" &&
-          paidPlanTx?.txHash
-        ) {
-          void fetch("/api/credits/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              mode: "onchain",
-              tierId: existingVault.planTier,
-              txHash: paidPlanTx.txHash,
-              walletAddress: addr,
-            }),
-          }).catch(() => {});
-        }
       } else {
         const snap = draftSnapshotRef.current;
         const targetReg =
@@ -1043,6 +1023,58 @@ export default function RealmForgeIdePage() {
     };
   }, [activateWalletSession]);
 
+  const authenticateWalletChallenge = async (params: {
+    address: string;
+    coinsStr?: string;
+    accountNumber?: unknown;
+    sequence?: unknown;
+  }): Promise<boolean> => {
+    try {
+      const chRes = await fetch(`/api/auth/wallet?address=${encodeURIComponent(params.address)}`, {
+        cache: "no-store",
+      });
+      if (!chRes.ok) return false;
+      const ch = (await chRes.json()) as { nonce?: string; message?: string };
+      if (!ch.nonce || !ch.message) return false;
+      const proof = await signWalletChallengeWithAdena(
+        params.address,
+        ch.message,
+        parseUgnotFromCoins(params.coinsStr || "0ugnot")
+      );
+      if (!proof) return false;
+      const authBody =
+        proof.kind === "arbitrary"
+          ? {
+              address: params.address,
+              nonce: ch.nonce,
+              arbitraryProof: proof.arbitraryProof,
+            }
+          : {
+              address: params.address,
+              nonce: ch.nonce,
+              encodedTransaction: proof.encodedTransaction,
+              chainId: chainNetwork || "onyx-1",
+              accountNumber: String(params.accountNumber ?? "0"),
+              sequence: String(params.sequence ?? "0"),
+            };
+      const authRes = await fetch("/api/auth/wallet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authBody),
+      });
+      if (authRes.ok) {
+        appendLog(
+          "success",
+          "Cryptographic wallet ownership session authenticated (secp256k1 + nonce)."
+        );
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   const handleConnectWallet = async () => {
     if (!isAdenaInstalled()) {
       appendLog("warn", "Adena Wallet extension not found in this browser. Opening https://adena.app (or open RealmForge in Chrome if Adena is installed there).");
@@ -1055,53 +1087,12 @@ export default function RealmForgeIdePage() {
       const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
       appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
       await activateWalletSession(acc.address, localBal);
-
-      // Request lightweight off-chain nonce challenge signature (prefers zero-fee Adena SignArbitrary)
-      try {
-        const chRes = await fetch(`/api/auth/wallet?address=${encodeURIComponent(acc.address)}`, {
-          cache: "no-store",
-        });
-        if (chRes.ok) {
-          const ch = (await chRes.json()) as { nonce?: string; message?: string };
-          if (ch.nonce && ch.message) {
-            const proof = await signWalletChallengeWithAdena(
-              acc.address,
-              ch.message,
-              parseUgnotFromCoins(acc.coins)
-            );
-            if (proof) {
-              const authBody =
-                proof.kind === "arbitrary"
-                  ? {
-                      address: acc.address,
-                      nonce: ch.nonce,
-                      arbitraryProof: proof.arbitraryProof,
-                    }
-                  : {
-                      address: acc.address,
-                      nonce: ch.nonce,
-                      encodedTransaction: proof.encodedTransaction,
-                      chainId: chainNetwork || "onyx-1",
-                      accountNumber: String(acc.accountNumber ?? "0"),
-                      sequence: String(acc.sequence ?? "0"),
-                    };
-              const authRes = await fetch("/api/auth/wallet", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(authBody),
-              });
-              if (authRes.ok) {
-                appendLog(
-                  "success",
-                  "Cryptographic wallet ownership session authenticated (secp256k1 + nonce)."
-                );
-              }
-            }
-          }
-        }
-      } catch {
-        // Optional challenge signature skipped cleanly if user cancels or extension lacks signing support
-      }
+      await authenticateWalletChallenge({
+        address: acc.address,
+        coinsStr: acc.coins,
+        accountNumber: acc.accountNumber,
+        sequence: acc.sequence,
+      });
     } catch (err: unknown) {
       appendLog("error", `Adena connect error: ${getErrorMessage(err)}`);
     } finally {
@@ -1451,36 +1442,79 @@ export default function RealmForgeIdePage() {
     const addr = await requireWalletOrConnect();
     if (!addr) return;
     setUpgradingPlan(true);
-    appendLog(
-      "info",
-      `Sending ${meta.gnotCost} GNOT to Owner Treasury (${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
-    );
     try {
+      // Ensure cryptographic wallet auth session BEFORE sending funds (required by server verification gate)
+      const preStatusRes = await fetch("/api/credits/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "status", walletAddress: addr }),
+      }).catch(() => null);
+      const preStatus = preStatusRes ? await preStatusRes.json().catch(() => ({})) : {};
+      if (!preStatus?.walletAuthenticated) {
+        const silent = await tryGetSilentAdenaAccount(1500);
+        const authed = await authenticateWalletChallenge({
+          address: addr,
+          coinsStr: silent?.coins,
+          accountNumber: silent?.accountNumber,
+          sequence: silent?.sequence,
+        });
+        if (!authed) {
+          throw new Error(
+            "Cryptographic wallet authentication was cancelled. Approve the free Adena signature challenge before upgrading."
+          );
+        }
+      }
+
+      appendLog(
+        "info",
+        `Sending ${meta.gnotCost} GNOT to Owner Treasury (${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
+      );
       const { txHash } = await sendUgnotTransfer({
         fromAddress: addr,
         toAddress: REALMFORGE_TREASURY_ADDRESS,
         amountUgnot: meta.ugnotCost,
         memo: `RealmForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
       });
-      const verifyRes = await fetch("/api/credits/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "onchain", tierId, txHash, walletAddress: addr }),
-      });
-      const verifyData = await verifyRes.json().catch(() => ({}));
-      if (verifyRes.ok && verifyData.verified) {
-        appendLog(
-          "success",
-          `Server verified Onyx-1 MsgSend @ Block #${verifyData.height || "latest"} (server balance: ${Number(
-            verifyData.serverRemaining || 0
-          ).toLocaleString()} credits).`
-        );
-      } else {
-        appendLog(
-          "warn",
-          `On-chain boost broadcast, server quota sync note: ${verifyData.error || "pending finality"}. Click Wallet Sync after confirmation.`
-        );
+
+      let verifyOk = false;
+      let verifyData: {
+        verified?: boolean;
+        height?: string;
+        serverRemaining?: number;
+        error?: string;
+      } = {};
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const verifyRes = await fetch("/api/credits/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "onchain", tierId, txHash, walletAddress: addr }),
+        });
+        verifyData = await verifyRes.json().catch(() => ({}));
+        if (verifyRes.ok && verifyData.verified) {
+          verifyOk = true;
+          break;
+        }
+        if (
+          typeof verifyData.error === "string" &&
+          verifyData.error.toLowerCase().includes("not found") &&
+          attempt < 2
+        ) {
+          await new Promise((r) => setTimeout(r, 1800));
+          continue;
+        }
+        break;
       }
+
+      if (!verifyOk) {
+        throw new Error(verifyData.error || "On-chain payment verification failed.");
+      }
+
+      appendLog(
+        "success",
+        `Server verified Onyx-1 MsgSend @ Block #${verifyData.height || "latest"} (server balance: ${Number(
+          verifyData.serverRemaining || 0
+        ).toLocaleString()} credits).`
+      );
       setPlanTier(tierId);
       recordCreditEvent("boost", `${meta.name} Pass (Adena ${meta.gnotCost} GNOT)`, meta.credits, meta.credits);
       await finalizeWalletTx(addr, {
@@ -2358,7 +2392,24 @@ export default function RealmForgeIdePage() {
               optLoading={optLoading}
               onRunStaticOpt={handleRunStaticOpt}
               onRunAiOpt={handleRunAiOptimize}
-              onApplyOptimizedCode={(code) => handleApplyAiCode(code, false)}
+              onApplyOptimizedCode={(code) => {
+                if (aiOptResult?.truncated) {
+                  appendLog(
+                    "warn",
+                    "Blocked full-file overwrite because the AI Optimizer scanned a truncated slice."
+                  );
+                  return;
+                }
+                handleApplyAiCode(code, false);
+                setStaticOpt(analyzeGnoGasAndStorage(code));
+                void runStaticGnoAudit(code, activeFile?.name || "contract.gno").then((r) => {
+                  setStaticAudit(r);
+                  appendLog(
+                    r.score >= 85 ? "success" : "warn",
+                    `Post-Optimize Re-Audit (${activeFile?.name || "contract.gno"}): Security ${r.score}/100 (${r.badge})`
+                  );
+                });
+              }}
               onOpenIntelTab={() => {
                 setBottomSubTab("intel");
                 setShowBottom(true);

@@ -3,8 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getErrorMessage } from "@/lib/gno-analyzer";
 import {
   QUOTA_COOKIE_NAME,
-  checkSlidingRateLimit,
-  getClientKey,
+  checkAuthorizedRateLimit,
   getCostForMode,
   refundAuthorizedQuotaSpend,
   reserveAuthorizedQuotaSpend,
@@ -87,10 +86,9 @@ export async function POST(req: NextRequest) {
     const { mode = "chat", prompt = "", code = "", fileName = "contract.gno" } = body || {};
     const walletHeader =
       req.headers.get("x-realmforge-wallet") || req.headers.get("x-gnoforge-wallet") || "";
-    const clientKey = getClientKey(req, walletHeader);
 
-    // 1. Atomic rate limiter (Redis Lua or serialized mutex)
-    const rate = await checkSlidingRateLimit(`ai:${clientKey}`, 15, 90);
+    // 1. Atomic IP-first + verified-wallet rate limiter (immune to header rotation)
+    const rate = await checkAuthorizedRateLimit(req, "ai", 15, 90);
     if (!rate.ok) {
       return NextResponse.json(
         {

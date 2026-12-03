@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { decodeTxMessagesSummary } from "@/lib/server-guard";
+import { checkAuthorizedRateLimit, decodeTxMessagesSummary } from "@/lib/server-guard";
 
 const RPC_URL = (
   process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land"
@@ -42,6 +42,13 @@ export async function GET(req: NextRequest) {
   const action = searchParams.get("action") || "status";
 
   try {
+    const rate = await checkAuthorizedRateLimit(req, "gno-rpc", 60, 900);
+    if (!rate.ok) {
+      return NextResponse.json(
+        { error: `RPC rate limit exceeded. Retry in ${rate.retryAfterSec}s.` },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
     if (action === "status") {
       const res = await fetch(`${RPC_URL}/status`, { cache: "no-store" });
       if (!res.ok) throw new Error(`Status HTTP ${res.status}`);
@@ -232,12 +239,22 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const rate = await checkAuthorizedRateLimit(req, "gno-rpc-eval", 30, 450);
+    if (!rate.ok) {
+      return NextResponse.json(
+        { error: `RPC eval rate limit exceeded. Retry in ${rate.retryAfterSec}s.` },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
     const body = await req.json();
     const { action, path, expr } = body || {};
     if (action !== "qeval" || !path || !expr) {
       return NextResponse.json({ error: "Provide action='qeval', path, and expr" }, { status: 400 });
     }
     const cleanPath = String(path).trim();
+    if (!cleanPath.startsWith("gno.land/")) {
+      return NextResponse.json({ error: "Path must start with gno.land/" }, { status: 400 });
+    }
     const payload = `${cleanPath}.${String(expr).trim()}`;
     const res = await abciQuery("vm/qeval", payload);
     if (res.error) {

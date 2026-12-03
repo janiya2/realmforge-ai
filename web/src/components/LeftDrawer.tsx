@@ -1056,7 +1056,7 @@ export default function LeftDrawer({
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-[10.5px] text-slate-400 uppercase font-semibold">
-                      GnoVM Efficiency Score
+                      Static Pattern Score (Heuristic)
                     </div>
                     <div className="text-xl font-black text-cyan-300 tabular-nums">
                       {staticOpt.efficiencyScore}
@@ -1090,6 +1090,9 @@ export default function LeftDrawer({
                 </div>
 
                 <p className="text-[11px] text-slate-300 leading-relaxed">{staticOpt.summary}</p>
+                <div className="text-[10px] text-slate-500">
+                  Note: Pattern-based heuristic score (not a live GnoVM runtime gas benchmark).
+                </div>
 
                 <div className="grid grid-cols-4 gap-1.5 text-center pt-1">
                   <div className="p-1.5 rounded-lg bg-[#161B26] border border-slate-800/80">
@@ -1161,21 +1164,26 @@ export default function LeftDrawer({
 
             {aiOptResult && (
               <div className="p-3 rounded-xl bg-gradient-to-b from-indigo-950/35 to-[#0D1117] border border-indigo-500/30 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-indigo-300 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     RealmAI Deep Pass ({aiOptResult.efficiencyScore}/100)
                   </span>
-                  {aiOptResult.optimizedCode && (
+                  {aiOptResult.optimizedCode && !aiOptResult.truncated && (
                     <button
                       type="button"
                       onClick={() => onApplyOptimizedCode(aiOptResult.optimizedCode!)}
                       className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-bold cursor-pointer"
                     >
-                      Apply to Editor
+                      Apply &amp; Re-Audit
                     </button>
                   )}
                 </div>
+                {aiOptResult.truncated && (
+                  <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10.5px]">
+                    Partial file scan ({aiOptResult.analyzedChars}/{aiOptResult.totalChars} chars) — full-file overwrite blocked to prevent code loss.
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-300 leading-relaxed">{aiOptResult.summary}</p>
                 {aiOptResult.recommendations.map((rec, i) => (
                   <div key={`${rec.title}-${i}`} className="p-2 rounded-lg bg-[#0D1117] border border-slate-800 space-y-1">

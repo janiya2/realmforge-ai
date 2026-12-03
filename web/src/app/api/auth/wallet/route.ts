@@ -4,11 +4,10 @@ import {
   QUOTA_COOKIE_NAME,
   WALLET_AUTH_COOKIE_NAME,
   buildAdenaArbitrarySignBytes,
-  checkSlidingRateLimit,
+  checkAuthorizedRateLimit,
   consumeWalletNonceAtomic,
   extractBankMsgSendsFromTxBytes,
   extractTxSignaturesAndMemo,
-  getClientIp,
   issueWalletNonceChallenge,
   peekAuthorizedQuota,
   pubkeyToGnoAddress,
@@ -71,8 +70,7 @@ export async function GET(req: NextRequest) {
     if (!GNO_ADDR_RE.test(address)) {
       return NextResponse.json({ error: "Valid Gno bech32 address (g1...) required." }, { status: 400 });
     }
-    const ip = getClientIp(req);
-    const rate = await checkSlidingRateLimit(`authget:${ip}`, 15, 60);
+    const rate = await checkAuthorizedRateLimit(req, "authget", 15, 60);
     if (!rate.ok) {
       return NextResponse.json(
         { error: "Too many auth challenge requests." },
@@ -113,8 +111,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "address and nonce are required." }, { status: 400 });
     }
 
-    const ip = getClientIp(req);
-    const rate = await checkSlidingRateLimit(`authpost:${ip}:${address.toLowerCase()}`, 10, 40);
+    const rate = await checkAuthorizedRateLimit(req, "authpost", 10, 40);
     if (!rate.ok) {
       return NextResponse.json(
         { error: "Too many wallet auth attempts." },
