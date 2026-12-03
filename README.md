@@ -11,7 +11,7 @@
 [![Database](https://img.shields.io/badge/Storage-Upstash%20Redis%20Atomic%20%2B%20On--Chain-6366f1)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-RealmForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE** and **VS Code** with Gno.land's deterministic Go-based smart contracts (`gno = "0.9"`), **Pure Adena Web3 Authentication**, **No-Code GRC20 launching**, live ABCI chain state inspection (`vm/qrender`, `vm/qfuncs`, `vm/qfile`, `vm/qeval`), and **Gemini 2.5 Flash RealmAI Auditing** — **with zero centralized Web2 database or custodial logins**.
+RealmForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE** and **VS Code** with Gno.land's deterministic Go-based smart contracts (`gno = "0.9"`), **Pure Adena Web3 Authentication**, **No-Code GRC20 launching**, live ABCI chain state inspection (`vm/qrender`, `vm/qfuncs`, `vm/qfile`, `vm/qeval`), and **Gemini 2.5 Flash RealmAI Auditing** — **with zero centralized SQL/user-account database or custodial logins** (wallet identity and registry/tokens stay non-custodial on-chain, IDE workspaces persist client-side, and Upstash Redis serves strictly as the atomic rate-limit, quota ledger, and payment anti-replay security layer).
 
 ---
 
@@ -65,17 +65,17 @@ flowchart LR
 ### 2. No-Code GRC20 Token Studio & Live Testnet Faucet
 - **1-Click Factory Launch (`grc20factory.New`)**: Configure Token Name, Symbol, Decimals, Initial Supply, and Faucet Drip with automatic pre-flight duplicate symbol validation against live on-chain tokens (`$GBLD`, `$GSAI`, `$INNOX`, `$INNOXNEW`, etc.).
 - **Generate `.gno` & Deploy Standalone Realm**: Automatically scaffolds a complete standalone `gno = "0.9"` GRC20 token package (`grc20` + `grc20reg`) into your workspace and deploys it under your connected wallet namespace via `/vm.m_addpkg`.
-- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click (with per-wallet `3600s` cooldown, overflow-safe `MaxSafeFaucetDrip` validation, and lifetime cap inside `realmforge.gno`).
+- **Interactive Faucet Panel**: Discover live tokens and claim testnet tokens via Adena with 1 click (with per-wallet `3600s` cooldown, overflow-safe `MaxSafeFaucetDrip` validation, and owner-controlled lifetime emission cap inside `realmforge.gno`, where `faucetCap == 0` denotes unlimited testnet faucet minting configured by the token admin prior to first claim).
 
 ### 3. Security Analyzer, AI Auditor & Immutable On-Chain Registry
 - **Free Function-Scoped Static Determinism Scanner (`web/src/lib/gno-analyzer.ts`)**: Parses Gno functions with comment/string-aware brace matching (so one protected function never hides an unprotected sibling) and checks `GNO-STRUCT`, legacy `std` imports (`GNO-V09-COMPAT`), `GNO-IMPORT-COINS`, `GNO-BANKER-SIG`, goroutines/randomness (`GNO-DETERMINISM`), floating point math (`GNO-FLOAT`), per-function caller guards (`GNO-AUTH-01`), `int64` input bounds (`GNO-INPUT-BOUNDS`), `map[...]` state (`GNO-STATE-MAP`), fee accounting (`GNO-FEE-ACCOUNTING`), and Explorer `Render()` compliance.
 - **Gemini 2.5 Flash Deep Security Audit (Separate Section + Provenance)**: Computes FIPS 180-4 SHA-256 digests (`sha256:<64-hex>`) with zero `fnv32` fallback, returns `aiAvailable: false` (never fabricating a fallback score if offline), discloses partial scans (`> 24,000` chars), and signs report digests with a server HMAC provenance signature.
-- **Append-Only, Self-Attested On-Chain Stamp**: Stores non-overwriting revisions (`Revision`, `GetAuditHistoryPage`), separate source & report SHA-256 digests, engine provenance, and derives honest badges (`SELF_ATTESTED_PASS` / `REVIEW_RECOMMENDED` / `HIGH_RISK`) strictly on-chain from score inside `PublishAuditAttested(...)`.
+- **Append-Only, Self-Attested On-Chain Stamp**: Stores non-overwriting revisions (`Revision`, `GetAuditHistoryPage`), separate source & report SHA-256 digests, engine provenance, and derives honest badges (`SELF_ATTESTED_PASS` / `REVIEW_RECOMMENDED` / `HIGH_RISK`) strictly on-chain from score inside `PublishAuditAttested(...)`. *(Note: `AI_REPORT_LINKED` stamps immutable provenance references linking on-chain state to off-chain AI digests rather than trustless on-chain HMAC signature verification inside GnoVM.)*
 
 ### 4. Multi-Thread RealmAI Assistant (`Chat History` + `+ New`) + Abuse Protection
 - **Saved Multi-Conversation Threads**: Every chat auto-saves with prompt-derived titles, context file tags, message counts, timestamps, and live previews inside the **`History (N)`** drawer (with search, resume, delete, and `+ New` thread creation — synced per Wallet Vault and Guest mode).
 - **1-Click Code Insertion**: Copy snippets, apply code directly into the open file (`Apply`), or create a brand-new `.gno` file (`New File`).
-- **Server Quota Ledger, Cryptographic Wallet Auth & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with atomic rate limits (`15/min`, `90/hr`), single-use secp256k1 nonce auth (`/api/auth/wallet` + `realmforge_wallet_auth` cookie so paid wallets cannot be impersonated via headers), atomic Redis Lua / `SET NX EX` locks (fail-closed on paid tx claims), and strict TM2/Cosmos Protobuf wire + pubkey-to-Bech32 verification via `/api/credits/verify`.
+- **Server Quota Ledger, Global AI Circuit Breaker, Cryptographic Wallet Auth & Protobuf TX Proof (`web/src/lib/server-guard.ts`)**: Protects `/api/ai` with atomic per-IP + wallet rate limits (`15/min`, `90/hr`), platform-wide global daily Gemini & Hackathon Pass caps + emergency circuit breaker (`REALMFORGE_GLOBAL_DAILY_AI_LIMIT`, `REALMFORGE_MAX_CONCURRENT_AI`, `REALMFORGE_AI_CIRCUIT_BREAKER`), single-use secp256k1 nonce auth (`/api/auth/wallet` + `realmforge_wallet_auth` cookie), atomic Redis Lua / `SET NX EX` locks (fail-closed on paid tx claims), and strict TM2/Cosmos Protobuf wire + pubkey-to-Bech32 verification via `/api/credits/verify`.
 
 ### 5. Pure Web3 Identity, Persistent Sessions & Per-Wallet Vault
 - **Adena-Only Auth + Resilient Session Restore**: Restores your Wallet Vault cleanly across page reloads and Adena extension idle auto-locks (never auto-logging you out unless you click Disconnect), and automatically prompts Adena unlock when signing transactions.
@@ -188,7 +188,8 @@ Edit `web/.env.local` with your configuration (secrets stay strictly server-side
 - `NEXT_PUBLIC_GNO_FACTORY_REALM`: `gno.land/r/demo/defi/grc20factory`
 - `NEXT_PUBLIC_REALMFORGE_REGISTRY_REALM`: Your deployed RealmForge registry realm path
 - `NEXT_PUBLIC_REALMFORGE_TREASURY_ADDRESS`: Treasury `g1...` address for Testnet Pass GNOT transfers
-- *(Optional production serverless hardening)*: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REALMFORGE_QUOTA_SECRET`
+- *(Required in `NODE_ENV=production` / optional in local dev)*: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REALMFORGE_QUOTA_SECRET` (32+ char dedicated HMAC secret; `/tmp` fallback is disabled in production)
+- *(Optional production AI circuit-breaker controls)*: `REALMFORGE_GLOBAL_DAILY_AI_LIMIT` (`1000`), `REALMFORGE_MAX_CONCURRENT_AI` (`12`), `REALMFORGE_GLOBAL_DAILY_HACKATHON_LIMIT` (`150`), `REALMFORGE_AI_CIRCUIT_BREAKER=0`
 
 Install dependencies, run security tests, verify build, and launch:
 
@@ -211,6 +212,7 @@ Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx`
   - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803`
   - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803
   - Deploy TxHash: [`775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff)
+  - Query Scope Note: Audit history scales via bounded pagination (`GetAuditHistoryPage`), whereas `GetRegistryJSON` returns full token metadata suited for current testnet registry size.
 - **Historical Early Testnet Deployments (backward-compatible in Wallet Vault):**
   - Core Registry v1 Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)
   - `$LKRX` Lanka Coin Testnet Deploy (`_v2`): https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2

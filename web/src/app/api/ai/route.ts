@@ -2,10 +2,13 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getErrorMessage } from "@/lib/gno-analyzer";
 import {
+  DEFAULT_MAX_CONCURRENT_AI,
   QUOTA_COOKIE_NAME,
   buildSecureCookieOptions,
+  checkAndConsumeGlobalAiBudget,
   checkAuthorizedRateLimit,
   getCostForMode,
+  isAiCircuitBreakerTripped,
   readBoundedJson,
   refundAuthorizedQuotaSpend,
   reserveAuthorizedQuotaSpend,
@@ -18,6 +21,11 @@ const MAX_AI_BODY_BYTES = 64 * 1024;
 const ALLOWED_AI_MODES = new Set(["chat", "audit", "optimize", "generate_tests", "explain"]);
 const MAX_AUDIT_CHARS = 24_000;
 const MAX_PROMPT_CHARS = 4_000;
+const MAX_CONCURRENT_GEMINI = (() => {
+  const raw = Number(process.env.REALMFORGE_MAX_CONCURRENT_AI);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_MAX_CONCURRENT_AI;
+})();
+let activeGeminiRequests = 0;
 
 const GNO_SYSTEM_PROMPT = `You are RealmAI Assistant inside RealmForge AI — an independent AI-powered Remix IDE & Custom GRC20 Token Studio built for the Gno.land blockchain (Onyx-1 Testnet, GnoVM v0.9).
 
@@ -64,18 +72,23 @@ async function callGemini(promptText: string, jsonMode = false): Promise<string 
     generationConfig,
   };
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(25_000),
-  });
+  activeGeminiRequests += 1;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(25_000),
+    });
 
-  if (!res.ok) {
-    return null;
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
+  } finally {
+    activeGeminiRequests = Math.max(0, activeGeminiRequests - 1);
   }
-  const data = await res.json();
-  return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
 }
 
 function sha256Prefixed(input: string): string {
@@ -126,6 +139,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 1b. Emergency circuit breaker + read-only concurrency guard (before credit mutation)
+    if (isAiCircuitBreakerTripped()) {
+      return NextResponse.json(
+        {
+          error:
+            "RealmAI inference circuit breaker is temporarily active. Static deterministic Gno checks and Token Studio remain free & available.",
+          aiAvailable: false,
+          circuitBreakerOpen: true,
+        },
+        { status: 503, headers: { "Retry-After": "300" } }
+      );
+    }
+    if (GEMINI_API_KEY && activeGeminiRequests >= MAX_CONCURRENT_GEMINI) {
+      return NextResponse.json(
+        {
+          error: "RealmAI upstream capacity is temporarily busy. Please retry in a few seconds.",
+          aiAvailable: false,
+        },
+        { status: 503, headers: { "Retry-After": "5" } }
+      );
+    }
+
     // 2. Atomic credit reservation strictly keyed to authenticated wallet OR IP fallback
     const safeMode = typeof mode === "string" ? mode : "chat";
     const cost = getCostForMode(safeMode);
@@ -145,6 +180,24 @@ export async function POST(req: NextRequest) {
 
     reservedLedgerKey = reservation.ledgerKey;
     reservedCost = cost;
+
+    // 3. Enforce platform-wide global daily Gemini inference budget only after user quota validates
+    if (GEMINI_API_KEY) {
+      const globalBudget = await checkAndConsumeGlobalAiBudget();
+      if (!globalBudget.ok) {
+        await refundAuthorizedQuotaSpend(reservedLedgerKey, reservedCost);
+        reservedLedgerKey = null;
+        return NextResponse.json(
+          {
+            error:
+              "Global daily RealmAI inference budget reached. Static deterministic Gno checks and Token Studio remain available.",
+            aiAvailable: false,
+            circuitBreakerOpen: true,
+          },
+          { status: 503, headers: { "Retry-After": String(globalBudget.retryAfterSec) } }
+        );
+      }
+    }
 
     const rawCodeStr = String(code ?? "");
     const safeFileName = String(fileName).slice(0, 120);

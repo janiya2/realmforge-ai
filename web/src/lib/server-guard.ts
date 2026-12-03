@@ -64,6 +64,7 @@ interface LocalAtomicStore {
   rateMin: Record<string, { count: number; expiresAt: number }>;
   rateHr: Record<string, { count: number; expiresAt: number }>;
   hackathonGrants: Record<string, number[]>;
+  globalDailyCaps: Record<string, number>;
 }
 
 const DEV_FALLBACK_HMAC_SECRET = crypto.randomBytes(32).toString("hex");
@@ -75,7 +76,7 @@ const TTL_30_DAYS_SEC = 30 * 86_400;
 let localMutex: Promise<void> = Promise.resolve();
 let memoryStore: LocalAtomicStore | null = null;
 
-export function isRedisConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isRedisConfigured(env: Partial<NodeJS.ProcessEnv> = process.env): boolean {
   const url = (env.UPSTASH_REDIS_REST_URL || "").trim();
   const tok = (env.UPSTASH_REDIS_REST_TOKEN || "").trim();
   return Boolean(url && tok);
@@ -136,7 +137,7 @@ function getHmacKey(env: NodeJS.ProcessEnv = process.env): string {
 
 function assertPersistentStorageReady(
   operation: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: Partial<NodeJS.ProcessEnv> = process.env
 ): void {
   if (env.NODE_ENV === "production" && !isRedisConfigured(env)) {
     throw new Error(
@@ -154,6 +155,7 @@ function emptyStore(): LocalAtomicStore {
     rateMin: {},
     rateHr: {},
     hackathonGrants: {},
+    globalDailyCaps: {},
   };
 }
 
@@ -170,6 +172,7 @@ function loadLocalStore(): LocalAtomicStore {
         rateMin: parsed.rateMin || {},
         rateHr: parsed.rateHr || {},
         hackathonGrants: parsed.hackathonGrants || {},
+        globalDailyCaps: parsed.globalDailyCaps || {},
       };
       return memoryStore;
     }
@@ -182,6 +185,7 @@ function loadLocalStore(): LocalAtomicStore {
 
 function saveLocalStore(store: LocalAtomicStore): void {
   const now = Date.now();
+  const todayUtc = new Date(now).toISOString().slice(0, 10);
   for (const [k, rec] of Object.entries(store.nonces)) {
     if (rec.exp < now) delete store.nonces[k];
   }
@@ -190,6 +194,15 @@ function saveLocalStore(store: LocalAtomicStore): void {
   }
   for (const [k, rec] of Object.entries(store.rateHr)) {
     if (rec.expiresAt < now) delete store.rateHr[k];
+  }
+  for (const k of Object.keys(store.globalDailyCaps || {})) {
+    // Prune stale UTC day buckets older than ~2 days while retaining custom test day overrides safely
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k.split(":").pop() || "")) {
+      const dayPart = k.split(":").pop() || "";
+      if (dayPart < todayUtc && now - Date.parse(`${dayPart}T00:00:00Z`) > 2 * 86_400_000) {
+        delete store.globalDailyCaps[k];
+      }
+    }
   }
   memoryStore = store;
   try {
@@ -688,6 +701,183 @@ export async function checkAuthorizedRateLimit(
     }
   }
   return { ok: true };
+}
+
+export const DEFAULT_GLOBAL_DAILY_AI_LIMIT = 1_000;
+export const DEFAULT_GLOBAL_DAILY_HACKATHON_LIMIT = 150;
+export const DEFAULT_MAX_CONCURRENT_AI = 12;
+
+const LUA_GLOBAL_DAILY_CAP = `
+local k   = KEYS[1]
+local cap = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+if cap <= 0 then
+  return {0, 0}
+end
+local nextVal = redis.call("INCR", k)
+if nextVal == 1 then
+  redis.call("EXPIRE", k, ttl)
+end
+if nextVal > cap then
+  redis.call("DECR", k)
+  return {0, cap}
+end
+return {1, nextVal}
+`;
+
+export interface GlobalDailyCapResult {
+  ok: boolean;
+  reason?: "circuit_breaker" | "daily_budget_exhausted";
+  used: number;
+  limit: number;
+  remaining: number;
+  retryAfterSec: number;
+  utcDay: string;
+}
+
+function parseEnvNonNegInt(raw: string | undefined, fallback: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.floor(parsed);
+}
+
+function secondsUntilUtcMidnight(nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  const nextMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+  return Math.max(60, Math.ceil((nextMidnight - nowMs) / 1000));
+}
+
+export function isAiCircuitBreakerTripped(env: Partial<NodeJS.ProcessEnv> = process.env): boolean {
+  const flag = (env.REALMFORGE_AI_CIRCUIT_BREAKER || "").trim().toLowerCase();
+  if (flag === "1" || flag === "true" || flag === "yes" || flag === "on") {
+    return true;
+  }
+  return parseEnvNonNegInt(env.REALMFORGE_GLOBAL_DAILY_AI_LIMIT, DEFAULT_GLOBAL_DAILY_AI_LIMIT) <= 0;
+}
+
+async function consumeGlobalDailyBudget(params: {
+  namespace: "ai" | "hackathon";
+  limit: number;
+  operation: string;
+  env?: Partial<NodeJS.ProcessEnv>;
+  dayKeyOverride?: string;
+}): Promise<GlobalDailyCapResult> {
+  const env = params.env || process.env;
+  const utcDay = params.dayKeyOverride || new Date().toISOString().slice(0, 10);
+  const retryAfterSec = secondsUntilUtcMidnight();
+
+  if (params.limit <= 0) {
+    return {
+      ok: false,
+      reason: "circuit_breaker",
+      used: 0,
+      limit: 0,
+      remaining: 0,
+      retryAfterSec: 300,
+      utcDay,
+    };
+  }
+
+  assertPersistentStorageReady(params.operation, env);
+  const bucketKey = `${params.namespace}:${utcDay}`;
+
+  if (isRedisConfigured(env)) {
+    const res = await redisEval<[number, number]>(
+      LUA_GLOBAL_DAILY_CAP,
+      [`rf:global:${bucketKey}`],
+      [params.limit, 90_000]
+    );
+    const allowed = Array.isArray(res) && Number(res[0]) === 1;
+    const count = Array.isArray(res) ? Number(res[1]) || 0 : params.limit;
+    return {
+      ok: allowed,
+      reason: allowed ? undefined : "daily_budget_exhausted",
+      used: count,
+      limit: params.limit,
+      remaining: Math.max(0, params.limit - count),
+      retryAfterSec: allowed ? 0 : retryAfterSec,
+      utcDay,
+    };
+  }
+
+  return withLocalAtomicLock((store) => {
+    if (!store.globalDailyCaps) store.globalDailyCaps = {};
+    const cur = Number(store.globalDailyCaps[bucketKey] || 0);
+    if (cur >= params.limit) {
+      return {
+        ok: false,
+        reason: "daily_budget_exhausted" as const,
+        used: cur,
+        limit: params.limit,
+        remaining: 0,
+        retryAfterSec,
+        utcDay,
+      };
+    }
+    const nextVal = cur + 1;
+    store.globalDailyCaps[bucketKey] = nextVal;
+    return {
+      ok: true,
+      used: nextVal,
+      limit: params.limit,
+      remaining: Math.max(0, params.limit - nextVal),
+      retryAfterSec: 0,
+      utcDay,
+    };
+  });
+}
+
+/**
+ * Enforces an atomic global daily AI inference cap and emergency kill-switch across all callers
+ * (defends upstream Gemini quota even against distributed multi-IP Hackathon Pass farming).
+ */
+export async function checkAndConsumeGlobalAiBudget(
+  env: Partial<NodeJS.ProcessEnv> = process.env,
+  dayKeyOverride?: string
+): Promise<GlobalDailyCapResult> {
+  if (isAiCircuitBreakerTripped(env)) {
+    return {
+      ok: false,
+      reason: "circuit_breaker",
+      used: 0,
+      limit: 0,
+      remaining: 0,
+      retryAfterSec: 300,
+      utcDay: dayKeyOverride || new Date().toISOString().slice(0, 10),
+    };
+  }
+  const limit = parseEnvNonNegInt(
+    env.REALMFORGE_GLOBAL_DAILY_AI_LIMIT,
+    DEFAULT_GLOBAL_DAILY_AI_LIMIT
+  );
+  return consumeGlobalDailyBudget({
+    namespace: "ai",
+    limit,
+    operation: "global-ai-daily-budget",
+    env,
+    dayKeyOverride,
+  });
+}
+
+/**
+ * Enforces an atomic platform-wide daily Hackathon Test Pass cap in addition to the per-IP cap.
+ */
+export async function checkAndConsumeGlobalHackathonBudget(
+  env: Partial<NodeJS.ProcessEnv> = process.env,
+  dayKeyOverride?: string
+): Promise<GlobalDailyCapResult> {
+  const limit = parseEnvNonNegInt(
+    env.REALMFORGE_GLOBAL_DAILY_HACKATHON_LIMIT,
+    DEFAULT_GLOBAL_DAILY_HACKATHON_LIMIT
+  );
+  return consumeGlobalDailyBudget({
+    namespace: "hackathon",
+    limit,
+    operation: "global-hackathon-daily-budget",
+    env,
+    dayKeyOverride,
+  });
 }
 
 export async function checkHackathonGrantLimit(ipKey: string, maxPerDay = 2): Promise<boolean> {

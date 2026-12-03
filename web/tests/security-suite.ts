@@ -19,6 +19,8 @@ import {
   atomicClaimTxAndGrantCredits,
   buildAdenaArbitrarySignBytes,
   buildSecureCookieOptions,
+  checkAndConsumeGlobalAiBudget,
+  checkAndConsumeGlobalHackathonBudget,
   checkAuthorizedRateLimit,
   consumeWalletNonceAtomic,
   decodeTxMessagesSummary,
@@ -28,6 +30,7 @@ import {
   getClientKey,
   grantVerifiedCreditsInLedger,
   hasDedicatedHmacSecret,
+  isAiCircuitBreakerTripped,
   issueWalletNonceChallenge,
   pubkeyToGnoAddress,
   readBoundedJson,
@@ -804,4 +807,39 @@ test("Ledger Isolation & Cap Guard: anonymous IP credits never duplicate into wa
   if (fitsAttempt.ok) {
     assert.equal(fitsAttempt.payload.remaining, 1_990_000);
   }
+});
+
+test("Global AI & Hackathon Circuit Breaker: platform-wide daily caps and emergency kill-switch enforce strict bounds", async () => {
+  // 1. Explicit emergency kill-switch or limit=0 MUST trip immediately
+  assert.equal(isAiCircuitBreakerTripped({ REALMFORGE_AI_CIRCUIT_BREAKER: "1" }), true);
+  assert.equal(isAiCircuitBreakerTripped({ REALMFORGE_GLOBAL_DAILY_AI_LIMIT: "0" }), true);
+  assert.equal(isAiCircuitBreakerTripped({ REALMFORGE_GLOBAL_DAILY_AI_LIMIT: "1000" }), false);
+
+  const tripped = await checkAndConsumeGlobalAiBudget(
+    { REALMFORGE_AI_CIRCUIT_BREAKER: "true" },
+    "2099-01-01-kill"
+  );
+  assert.equal(tripped.ok, false);
+  assert.equal(tripped.reason, "circuit_breaker");
+
+  // 2. Platform-wide daily Gemini inference cap blocks distributed abuse beyond configured limit
+  const testDay = `test-${crypto.randomBytes(4).toString("hex")}`;
+  const aiEnv: Partial<NodeJS.ProcessEnv> = { REALMFORGE_GLOBAL_DAILY_AI_LIMIT: "3" };
+  for (let i = 1; i <= 3; i++) {
+    const slot = await checkAndConsumeGlobalAiBudget(aiEnv, testDay);
+    assert.equal(slot.ok, true);
+    assert.equal(slot.used, i);
+  }
+  const aiExhausted = await checkAndConsumeGlobalAiBudget(aiEnv, testDay);
+  assert.equal(aiExhausted.ok, false);
+  assert.equal(aiExhausted.reason, "daily_budget_exhausted");
+  assert.equal(aiExhausted.remaining, 0);
+
+  // 3. Global daily Hackathon Pass cap blocks unbounded multi-IP Pro pass farming
+  const hackEnv: Partial<NodeJS.ProcessEnv> = { REALMFORGE_GLOBAL_DAILY_HACKATHON_LIMIT: "2" };
+  assert.equal((await checkAndConsumeGlobalHackathonBudget(hackEnv, testDay)).ok, true);
+  assert.equal((await checkAndConsumeGlobalHackathonBudget(hackEnv, testDay)).ok, true);
+  const hackExhausted = await checkAndConsumeGlobalHackathonBudget(hackEnv, testDay);
+  assert.equal(hackExhausted.ok, false);
+  assert.equal(hackExhausted.reason, "daily_budget_exhausted");
 });

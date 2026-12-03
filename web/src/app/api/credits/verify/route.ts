@@ -4,6 +4,7 @@ import {
   QUOTA_COOKIE_NAME,
   atomicClaimTxAndGrantCredits,
   buildSecureCookieOptions,
+  checkAndConsumeGlobalHackathonBudget,
   checkAuthorizedRateLimit,
   checkHackathonGrantLimit,
   getClientIp,
@@ -105,6 +106,17 @@ export async function POST(req: NextRequest) {
               "Daily free Hackathon Pass limit (2/day) reached for this client. Use an Onyx-1 GNOT pass!",
           },
           { status: 429 }
+        );
+      }
+
+      const globalPassBudget = await checkAndConsumeGlobalHackathonBudget();
+      if (!globalPassBudget.ok) {
+        return NextResponse.json(
+          {
+            error:
+              "Global daily Hackathon Pass pool is exhausted for today. Verify an Onyx-1 GNOT transfer pass instead!",
+          },
+          { status: 503, headers: { "Retry-After": String(globalPassBudget.retryAfterSec) } }
         );
       }
 
