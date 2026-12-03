@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkAuthorizedRateLimit, decodeTxMessagesSummary } from "@/lib/server-guard";
+import {
+  checkAuthorizedRateLimit,
+  decodeTxMessagesSummary,
+  readBoundedJson,
+} from "@/lib/server-guard";
+
+const MAX_RPC_POST_BYTES = 8 * 1024;
+const MAX_EXPR_LEN = 512;
+const GNO_PATH_RE = /^gno\.land\/[rp]\/[a-zA-Z0-9_./:-]{1,220}$/;
 
 const RPC_URL = (
   process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land"
@@ -16,7 +24,7 @@ function encodeHexData(str: string): string {
 
 async function abciQuery(abciPath: string, dataStr: string): Promise<{ data: string; error: string | null }> {
   const url = `${RPC_URL}/abci_query?path=${encodeURIComponent(`"${abciPath}"`)}&data=${encodeHexData(dataStr)}`;
-  const res = await fetch(url, { cache: "no-store" });
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
   if (!res.ok) {
     throw new Error(`RPC HTTP ${res.status}`);
   }
@@ -50,7 +58,10 @@ export async function GET(req: NextRequest) {
       );
     }
     if (action === "status") {
-      const res = await fetch(`${RPC_URL}/status`, { cache: "no-store" });
+      const res = await fetch(`${RPC_URL}/status`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!res.ok) throw new Error(`Status HTTP ${res.status}`);
       const json = await res.json();
       return NextResponse.json({
@@ -175,6 +186,7 @@ export async function GET(req: NextRequest) {
 
       const rpcRes = await fetch(`${RPC_URL}/tx?hash=${encodeURIComponent(`0x${hashHex}`)}`, {
         cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
       });
       if (!rpcRes.ok) {
         return NextResponse.json({ error: `Onyx-1 /tx lookup failed (HTTP ${rpcRes.status})` }, { status: 404 });
@@ -246,16 +258,30 @@ export async function POST(req: NextRequest) {
         { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
       );
     }
-    const body = await req.json();
-    const { action, path, expr } = body || {};
-    if (action !== "qeval" || !path || !expr) {
-      return NextResponse.json({ error: "Provide action='qeval', path, and expr" }, { status: 400 });
+    const parsedReq = await readBoundedJson<{
+      action?: unknown;
+      path?: unknown;
+      expr?: unknown;
+    }>(req, MAX_RPC_POST_BYTES);
+    if (!parsedReq.ok) {
+      return NextResponse.json({ error: parsedReq.error }, { status: parsedReq.status });
     }
-    const cleanPath = String(path).trim();
-    if (!cleanPath.startsWith("gno.land/")) {
-      return NextResponse.json({ error: "Path must start with gno.land/" }, { status: 400 });
+    const { action, path, expr } = parsedReq.data;
+    if (action !== "qeval" || typeof path !== "string" || typeof expr !== "string") {
+      return NextResponse.json({ error: "Provide action='qeval', path, and expr strings" }, { status: 400 });
     }
-    const payload = `${cleanPath}.${String(expr).trim()}`;
+    const cleanPath = path.trim();
+    const cleanExpr = expr.trim();
+    if (!GNO_PATH_RE.test(cleanPath)) {
+      return NextResponse.json({ error: "Invalid Gno realm or package path" }, { status: 400 });
+    }
+    if (!cleanExpr || cleanExpr.length > MAX_EXPR_LEN) {
+      return NextResponse.json(
+        { error: `Expression must be 1..${MAX_EXPR_LEN} characters` },
+        { status: 400 }
+      );
+    }
+    const payload = `${cleanPath}.${cleanExpr}`;
     const res = await abciQuery("vm/qeval", payload);
     if (res.error) {
       return NextResponse.json({ error: res.error }, { status: 400 });

@@ -9,19 +9,26 @@ import {
   getClientIp,
   grantVerifiedCreditsInLedger,
   peekAuthorizedQuota,
+  readBoundedJson,
   readWalletAuthCookie,
   signQuotaCookie,
   verifyOnyxBoostTx,
 } from "@/lib/server-guard";
 
+const MAX_VERIFY_BODY_BYTES = 8 * 1024;
+
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as {
+    const parsedReq = await readBoundedJson<{
       mode?: "onchain" | "hackathon" | "status";
       tierId?: PlanTierId;
       txHash?: string;
       walletAddress?: string;
-    };
+    }>(req, MAX_VERIFY_BODY_BYTES);
+    if (!parsedReq.ok) {
+      return NextResponse.json({ error: parsedReq.error }, { status: parsedReq.status });
+    }
+    const body = parsedReq.data;
 
     const walletAddress = (
       body.walletAddress ||

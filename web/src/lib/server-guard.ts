@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import { isIP } from "net";
 import os from "os";
 import path from "path";
 import type { NextRequest } from "next/server";
@@ -222,6 +223,7 @@ async function redisCommand<T = unknown>(args: Array<string | number>): Promise<
     },
     body: JSON.stringify(args.map((a) => String(a))),
     cache: "no-store",
+    signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) {
     throw new Error(`Upstash Redis HTTP ${res.status}`);
@@ -475,24 +477,117 @@ export function buildSecureCookieOptions(
   };
 }
 
+function sanitizeIpCandidate(raw?: string | null): string | null {
+  if (!raw) return null;
+  const first = raw.split(",")[0]?.trim() || "";
+  if (!first || first.length > 64) return null;
+  const unbracketed = first.startsWith("[") && first.endsWith("]") ? first.slice(1, -1) : first;
+  return isIP(unbracketed) !== 0 ? unbracketed : null;
+}
+
 /**
- * Resolves client IP preferring platform-verified proxy headers (`req.ip`, Vercel Edge
- * `x-vercel-forwarded-for`, Cloudflare `cf-connecting-ip`, `x-real-ip`) before fallback
- * `x-forwarded-for`, preventing untrusted client IP header spoofing in production.
+ * Resolves client IP using strict hosting-provider trust rules and native IP literal validation:
+ * - On Vercel (`VERCEL` / `VERCEL_ENV`), trusts ONLY `req.ip`, `x-vercel-forwarded-for`, `x-real-ip`
+ * - On Cloudflare (`TRUST_PROXY_PROVIDER=cloudflare`), trusts ONLY `req.ip`, `cf-connecting-ip`, `x-real-ip`
+ * - Validates every candidate via `net.isIP` so malformed/injected header text cannot enter rate-limit keys.
  */
-export function getClientIp(req: NextRequest): string {
+export function getClientIp(
+  req: NextRequest,
+  env: NodeJS.ProcessEnv = process.env
+): string {
   const reqWithIp = req as NextRequest & { ip?: string };
-  if (reqWithIp.ip && reqWithIp.ip.trim()) {
-    return reqWithIp.ip.trim();
+  let candidates: Array<string | null | undefined>;
+  if (env.VERCEL || env.VERCEL_ENV) {
+    candidates = [
+      reqWithIp.ip,
+      req.headers.get("x-vercel-forwarded-for"),
+      req.headers.get("x-real-ip"),
+    ];
+  } else if (env.TRUST_PROXY_PROVIDER === "cloudflare") {
+    candidates = [
+      reqWithIp.ip,
+      req.headers.get("cf-connecting-ip"),
+      req.headers.get("x-real-ip"),
+    ];
+  } else {
+    candidates = [
+      reqWithIp.ip,
+      req.headers.get("x-vercel-forwarded-for"),
+      req.headers.get("cf-connecting-ip"),
+      req.headers.get("x-real-ip"),
+      req.headers.get("x-forwarded-for"),
+    ];
   }
-  const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
-  if (vercelFwd) return vercelFwd;
-  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return fwd || "local";
+  for (const c of candidates) {
+    const valid = sanitizeIpCandidate(c);
+    if (valid) return valid;
+  }
+  return "local";
+}
+
+/** Reads and parses JSON request body strictly enforcing a hard raw byte limit (`413 Payload Too Large`). */
+export async function readBoundedJson<T = Record<string, unknown>>(
+  req: NextRequest,
+  maxBytes: number
+): Promise<{ ok: true; data: T } | { ok: false; status: 400 | 413; error: string }> {
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Request body too large (${declared} bytes > ${maxBytes} byte limit).`,
+      };
+    }
+  }
+
+  let rawText = "";
+  if (req.body && typeof req.body.getReader === "function") {
+    const reader = req.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return {
+              ok: false,
+              status: 413,
+              error: `Request body exceeded ${maxBytes} byte limit.`,
+            };
+          }
+          rawText += decoder.decode(value, { stream: true });
+        }
+      }
+      rawText += decoder.decode();
+    } catch {
+      return { ok: false, status: 400, error: "Failed to read request body." };
+    }
+  } else {
+    rawText = await req.text().catch(() => "");
+    if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Request body exceeded ${maxBytes} byte limit.`,
+      };
+    }
+  }
+
+  try {
+    const parsed = JSON.parse(rawText) as T;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: "JSON object payload expected." };
+    }
+    return { ok: true, data: parsed };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON payload." };
+  }
 }
 
 /**
@@ -1446,6 +1541,52 @@ function normalizeOnyxTxHashParam(rawHash: string): string | null {
   return null;
 }
 
+export interface OnyxRpcTxJson {
+  result?: {
+    height?: string;
+    tx?: string;
+    tx_result?: {
+      code?: number;
+      ResponseBase?: { Error?: unknown; Log?: string };
+    };
+  };
+  error?: { message?: string };
+}
+
+/**
+ * Positively confirms an Onyx-1 `/tx` RPC response represents a committed, successful block
+ * execution (`height > 0`, `tx_result.ResponseBase` present, zero `Error` and zero non-zero `code`).
+ */
+export function validateOnyxRpcTxResponse(
+  json: OnyxRpcTxJson
+): { ok: true; height: string; rawTxBase64: string } | { ok: false; error: string } {
+  if (json.error?.message || !json.result) {
+    return { ok: false, error: json.error?.message || "Transaction not found yet on Onyx-1." };
+  }
+  const heightNum = Number(json.result.height || "0");
+  if (!Number.isFinite(heightNum) || heightNum <= 0) {
+    return { ok: false, error: "Transaction does not have a committed positive block height." };
+  }
+  const txResult = json.result.tx_result;
+  if (!txResult || typeof txResult !== "object" || !txResult.ResponseBase || typeof txResult.ResponseBase !== "object") {
+    return {
+      ok: false,
+      error: "Onyx-1 RPC response missing execution confirmation (tx_result.ResponseBase).",
+    };
+  }
+  if (typeof txResult.code === "number" && txResult.code !== 0) {
+    return { ok: false, error: `On-chain transaction failed with code ${txResult.code}.` };
+  }
+  const rbError = txResult.ResponseBase.Error;
+  if (rbError !== null && rbError !== undefined && rbError !== "") {
+    return { ok: false, error: "On-chain transaction failed execution." };
+  }
+  if (typeof json.result.tx !== "string" || !json.result.tx.trim()) {
+    return { ok: false, error: "Missing raw transaction payload from Onyx-1 RPC." };
+  }
+  return { ok: true, height: String(Math.floor(heightNum)), rawTxBase64: json.result.tx };
+}
+
 export async function verifyOnyxBoostTx(params: {
   txHash: string;
   tierId: PlanTierId;
@@ -1472,33 +1613,19 @@ export async function verifyOnyxBoostTx(params: {
   const rpcUrl = process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land";
   const res = await fetch(`${rpcUrl}/tx?hash=${encodeURIComponent(hashParam)}`, {
     cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) {
     return { ok: false, error: `Onyx-1 RPC /tx lookup failed (HTTP ${res.status}).` };
   }
 
-  const json = (await res.json()) as {
-    result?: {
-      height?: string;
-      tx?: string;
-      tx_result?: {
-        ResponseBase?: { Error?: unknown; Log?: string };
-      };
-    };
-    error?: { message?: string };
-  };
-
-  if (json.error?.message || !json.result) {
-    return { ok: false, error: json.error?.message || "Transaction not found yet on Onyx-1." };
-  }
-  if (json.result.tx_result?.ResponseBase?.Error) {
-    return { ok: false, error: "On-chain transaction failed execution." };
-  }
-  if (!json.result.tx) {
-    return { ok: false, error: "Missing raw transaction payload from Onyx-1 RPC." };
+  const json = (await res.json()) as OnyxRpcTxJson;
+  const validated = validateOnyxRpcTxResponse(json);
+  if (!validated.ok) {
+    return validated;
   }
 
-  const txBytes = new Uint8Array(Buffer.from(json.result.tx, "base64"));
+  const txBytes = new Uint8Array(Buffer.from(validated.rawTxBase64, "base64"));
   const sends = extractBankMsgSendsFromTxBytes(txBytes);
   if (sends.length === 0) {
     return { ok: false, error: "Decoded protobuf transaction contains no /bank.MsgSend message." };
@@ -1536,7 +1663,7 @@ export async function verifyOnyxBoostTx(params: {
 
   return {
     ok: true,
-    height: String(json.result.height || ""),
+    height: validated.height,
     senderAddress: matchingSend.fromAddress.toLowerCase(),
     hashParam,
   };

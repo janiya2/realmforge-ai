@@ -12,10 +12,13 @@ import {
   issueWalletNonceChallenge,
   peekAuthorizedQuota,
   pubkeyToGnoAddress,
+  readBoundedJson,
   signQuotaCookie,
   signWalletAuthCookie,
   verifySecp256k1CompactSig,
 } from "@/lib/server-guard";
+
+const MAX_WALLET_AUTH_BYTES = 32 * 1024;
 
 const GNO_ADDR_RE = /^g1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}$/i;
 
@@ -94,7 +97,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as {
+    const parsedReq = await readBoundedJson<{
       address?: string;
       nonce?: string;
       pubKeyBase64?: string;
@@ -104,7 +107,11 @@ export async function POST(req: NextRequest) {
       chainId?: string;
       accountNumber?: string;
       sequence?: string;
-    };
+    }>(req, MAX_WALLET_AUTH_BYTES);
+    if (!parsedReq.ok) {
+      return NextResponse.json({ error: parsedReq.error }, { status: parsedReq.status });
+    }
+    const body = parsedReq.data;
 
     const address = (body.address || "").trim();
     const nonce = (body.nonce || "").trim();

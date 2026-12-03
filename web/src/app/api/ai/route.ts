@@ -6,6 +6,7 @@ import {
   buildSecureCookieOptions,
   checkAuthorizedRateLimit,
   getCostForMode,
+  readBoundedJson,
   refundAuthorizedQuotaSpend,
   reserveAuthorizedQuotaSpend,
   signAuditReportProvenance,
@@ -13,6 +14,8 @@ import {
 } from "@/lib/server-guard";
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+const MAX_AI_BODY_BYTES = 64 * 1024;
+const ALLOWED_AI_MODES = new Set(["chat", "audit", "optimize", "generate_tests", "explain"]);
 const MAX_AUDIT_CHARS = 24_000;
 const MAX_PROMPT_CHARS = 4_000;
 
@@ -65,6 +68,7 @@ async function callGemini(promptText: string, jsonMode = false): Promise<string 
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25_000),
   });
 
   if (!res.ok) {
@@ -83,8 +87,30 @@ export async function POST(req: NextRequest) {
   let reservedCost = 0;
 
   try {
-    const body = await req.json();
-    const { mode = "chat", prompt = "", code = "", fileName = "contract.gno" } = body || {};
+    const parsedReq = await readBoundedJson<{
+      mode?: unknown;
+      prompt?: unknown;
+      code?: unknown;
+      fileName?: unknown;
+    }>(req, MAX_AI_BODY_BYTES);
+    if (!parsedReq.ok) {
+      return NextResponse.json(
+        { error: parsedReq.error, aiAvailable: false },
+        { status: parsedReq.status }
+      );
+    }
+    const body = parsedReq.data;
+    const rawMode = body.mode === undefined ? "chat" : body.mode;
+    if (typeof rawMode !== "string" || !ALLOWED_AI_MODES.has(rawMode)) {
+      return NextResponse.json(
+        { error: "Invalid AI mode specified.", aiAvailable: false },
+        { status: 400 }
+      );
+    }
+    const mode = rawMode;
+    const prompt = typeof body.prompt === "string" ? body.prompt : "";
+    const code = typeof body.code === "string" ? body.code : "";
+    const fileName = typeof body.fileName === "string" ? body.fileName : "contract.gno";
     const walletHeader =
       req.headers.get("x-realmforge-wallet") || req.headers.get("x-gnoforge-wallet") || "";
 

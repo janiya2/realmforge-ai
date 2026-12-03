@@ -30,11 +30,13 @@ import {
   hasDedicatedHmacSecret,
   issueWalletNonceChallenge,
   pubkeyToGnoAddress,
+  readBoundedJson,
   readWalletAuthCookie,
   reserveAuthorizedQuotaSpend,
   resolveAuthenticatedLedgerKey,
   signAuditReportProvenance,
   signWalletAuthCookie,
+  validateOnyxRpcTxResponse,
   validateProductionSecurityEnv,
   verifySecp256k1CompactSig,
 } from "../src/lib/server-guard";
@@ -632,4 +634,69 @@ test("Hardening Polish: trusted IP priority, HTTPS secure cookies, and non-expir
   );
   assert.match(guardSrc, /local isWallet = string\.sub\(qKey, 1, 7\) == "rf:q:w:"/);
   assert.match(guardSrc, /redis\.call\("PERSIST", qKey\)/);
+});
+
+test("Final Backend Hardening: tx_result schema confirmation, provider-strict IP validation, and 413 body cap", async () => {
+  // 1. Positive Onyx-1 /tx execution confirmation (accepts complete ResponseBase, rejects missing/failed)
+  const validTxResp = validateOnyxRpcTxResponse({
+    result: {
+      height: "1578620",
+      tx: "Cg==",
+      tx_result: { ResponseBase: { Error: null, Log: "ok" } },
+    },
+  });
+  assert.equal(validTxResp.ok, true);
+
+  const missingTxResult = validateOnyxRpcTxResponse({
+    result: { height: "1578620", tx: "Cg==" },
+  });
+  assert.equal(missingTxResult.ok, false);
+
+  const failedRbError = validateOnyxRpcTxResponse({
+    result: {
+      height: "1578620",
+      tx: "Cg==",
+      tx_result: { ResponseBase: { Error: "insufficient funds", Log: "err" } },
+    },
+  });
+  assert.equal(failedRbError.ok, false);
+
+  const zeroHeight = validateOnyxRpcTxResponse({
+    result: {
+      height: "0",
+      tx: "Cg==",
+      tx_result: { ResponseBase: { Error: null } },
+    },
+  });
+  assert.equal(zeroHeight.ok, false);
+
+  // 2. Vercel env ignores forged cf-connecting-ip / x-forwarded-for & rejects invalid IP text
+  const spoofedVercel = {
+    headers: new Headers({
+      "cf-connecting-ip": "198.51.100.250",
+      "x-forwarded-for": "bad-injected-value",
+      "x-vercel-forwarded-for": "203.0.113.77",
+    }),
+  } as unknown as NextRequest;
+  assert.equal(getClientIp(spoofedVercel, { NODE_ENV: "production", VERCEL: "1" }), "203.0.113.77");
+
+  const garbageHeader = {
+    headers: new Headers({
+      "x-forwarded-for": "not_an_ip_address_attack_key",
+    }),
+  } as unknown as NextRequest;
+  assert.equal(getClientIp(garbageHeader, { NODE_ENV: "test" }), "local");
+
+  // 3. Bounded JSON parser enforces hard byte cap (413 Payload Too Large)
+  const oversizedBody = JSON.stringify({ code: "A".repeat(2048) });
+  const oversizeReq = new Request("http://localhost/api/gno", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oversizedBody,
+  }) as unknown as NextRequest;
+  const boundedRes = await readBoundedJson(oversizeReq, 1024);
+  assert.equal(boundedRes.ok, false);
+  if (!boundedRes.ok) {
+    assert.equal(boundedRes.status, 413);
+  }
 });
