@@ -509,6 +509,9 @@ export function getClientIp(
       req.headers.get("cf-connecting-ip"),
       req.headers.get("x-real-ip"),
     ];
+  } else if (env.NODE_ENV === "production" && env.TRUST_X_FORWARDED_FOR !== "1") {
+    // Unknown production proxy environment: never trust client-controllable forwarded headers
+    candidates = [reqWithIp.ip];
   } else {
     candidates = [
       reqWithIp.ip,
@@ -1546,8 +1549,14 @@ export interface OnyxRpcTxJson {
     height?: string;
     tx?: string;
     tx_result?: {
-      code?: number;
-      ResponseBase?: { Error?: unknown; Log?: string };
+      code?: number | string;
+      ResponseBase?: {
+        Error?: unknown;
+        Data?: unknown;
+        Events?: unknown;
+        Log?: string;
+        Info?: unknown;
+      };
     };
   };
   error?: { message?: string };
@@ -1555,7 +1564,7 @@ export interface OnyxRpcTxJson {
 
 /**
  * Positively confirms an Onyx-1 `/tx` RPC response represents a committed, successful block
- * execution (`height > 0`, `tx_result.ResponseBase` present, zero `Error` and zero non-zero `code`).
+ * execution (`height > 0`, non-empty `tx_result.ResponseBase` schema, zero `Error`, and `code == 0`).
  */
 export function validateOnyxRpcTxResponse(
   json: OnyxRpcTxJson
@@ -1568,16 +1577,29 @@ export function validateOnyxRpcTxResponse(
     return { ok: false, error: "Transaction does not have a committed positive block height." };
   }
   const txResult = json.result.tx_result;
-  if (!txResult || typeof txResult !== "object" || !txResult.ResponseBase || typeof txResult.ResponseBase !== "object") {
+  const rb = txResult?.ResponseBase as Record<string, unknown> | undefined;
+  if (!txResult || typeof txResult !== "object" || !rb || typeof rb !== "object" || Array.isArray(rb)) {
     return {
       ok: false,
       error: "Onyx-1 RPC response missing execution confirmation (tx_result.ResponseBase).",
     };
   }
-  if (typeof txResult.code === "number" && txResult.code !== 0) {
-    return { ok: false, error: `On-chain transaction failed with code ${txResult.code}.` };
+  const hasExpectedRbField =
+    "Error" in rb || "Events" in rb || "Log" in rb || "Data" in rb || "Info" in rb;
+  if (!hasExpectedRbField) {
+    return {
+      ok: false,
+      error: "Malformed Onyx-1 RPC execution response (empty ResponseBase).",
+    };
   }
-  const rbError = txResult.ResponseBase.Error;
+  if (
+    txResult.code !== undefined &&
+    txResult.code !== null &&
+    String(txResult.code).trim() !== "0"
+  ) {
+    return { ok: false, error: `On-chain transaction failed with code ${String(txResult.code)}.` };
+  }
+  const rbError = rb.Error;
   if (rbError !== null && rbError !== undefined && rbError !== "") {
     return { ok: false, error: "On-chain transaction failed execution." };
   }

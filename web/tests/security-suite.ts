@@ -670,7 +670,25 @@ test("Final Backend Hardening: tx_result schema confirmation, provider-strict IP
   });
   assert.equal(zeroHeight.ok, false);
 
-  // 2. Vercel env ignores forged cf-connecting-ip / x-forwarded-for & rejects invalid IP text
+  const stringNonZeroCode = validateOnyxRpcTxResponse({
+    result: {
+      height: "1578620",
+      tx: "Cg==",
+      tx_result: { code: "1", ResponseBase: { Error: null } },
+    },
+  });
+  assert.equal(stringNonZeroCode.ok, false);
+
+  const emptyRb = validateOnyxRpcTxResponse({
+    result: {
+      height: "1578620",
+      tx: "Cg==",
+      tx_result: { ResponseBase: {} },
+    },
+  });
+  assert.equal(emptyRb.ok, false);
+
+  // 2. Vercel env ignores forged cf-connecting-ip / x-forwarded-for & unknown prod ignores untrusted forwarded headers
   const spoofedVercel = {
     headers: new Headers({
       "cf-connecting-ip": "198.51.100.250",
@@ -679,6 +697,14 @@ test("Final Backend Hardening: tx_result schema confirmation, provider-strict IP
     }),
   } as unknown as NextRequest;
   assert.equal(getClientIp(spoofedVercel, { NODE_ENV: "production", VERCEL: "1" }), "203.0.113.77");
+
+  const unknownProdHost = {
+    headers: new Headers({
+      "x-forwarded-for": "198.51.100.222",
+      "cf-connecting-ip": "198.51.100.223",
+    }),
+  } as unknown as NextRequest;
+  assert.equal(getClientIp(unknownProdHost, { NODE_ENV: "production" }), "local");
 
   const garbageHeader = {
     headers: new Headers({
