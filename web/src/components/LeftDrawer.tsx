@@ -543,7 +543,9 @@ export default function LeftDrawer({
                   <span>
                     <strong className="font-mono">${cleanPreviewSym}</strong> is already live on{" "}
                     <code className="text-amber-300">
-                      {factoryTarget === "realmforge" ? "realmforge_v803" : "grc20factory"}
+                      {factoryTarget === "realmforge"
+                        ? effectiveRegistry.split("/").pop() || "realmforge_v446"
+                        : "grc20factory"}
                     </code>
                     . Pick a unique symbol or deploy Standalone below!
                   </span>
@@ -599,7 +601,7 @@ export default function LeftDrawer({
                 ))}
                 {factoryTarget === "realmforge" && realmforgeSymbols.length === 0 && (
                   <span className="text-[10px] text-slate-500">
-                    No tokens on realmforge_v803 yet — launch one above!
+                    No tokens on {effectiveRegistry.split("/").pop() || "realmforge_v446"} yet — launch one above!
                   </span>
                 )}
               </div>

@@ -211,12 +211,13 @@ Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx`
 
 - **Live Hosted Web IDE (Vercel Production + Upstash Redis):**
   - App URL: https://realmforge-ai-two.vercel.app
-- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9 — Live & Verified):**
-  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803`
-  - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803
-  - Deploy TxHash: [`775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff)
+- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9 — Live & Active):**
+  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v446`
+  - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v446
+  - On-Chain State: Launched Token `$RFRG` (`RealmForge Coin`) + Append-Only Audit Attestations (`SELF_ATTESTED_PASS · AI_REPORT_LINKED`)
   - Query Scope Note: Audit history scales via bounded pagination (`GetAuditHistoryPage`), whereas `GetRegistryJSON` returns full token metadata suited for current testnet registry size.
 - **Historical Early Testnet Deployments (backward-compatible in Wallet Vault):**
+  - Prior Core Registry (`_v803`) Deploy TxHash: [`775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff) (https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803)
   - Core Registry v1 Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)
   - `$LKRX` Lanka Coin Testnet Deploy (`_v2`): https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge_v2
 - **Shared GRC20 Token Factory Integration:**

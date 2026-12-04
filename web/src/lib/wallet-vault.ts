@@ -430,6 +430,7 @@ export async function syncOnChainPortfolio(
     new Set(
       [
         DEFAULT_REGISTRY_REALM,
+        "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803",
         "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge",
         `gno.land/r/${cleanAddr}/realmforge`,
         `gno.land/r/${cleanAddr}/realmforge_v2`,
