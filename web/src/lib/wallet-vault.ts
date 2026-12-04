@@ -519,7 +519,7 @@ export async function syncOnChainPortfolio(
 
   // 2. Query official grc20factory tokens and keep tokens held by this wallet (> 0 balance)
   try {
-    const listRaw = await evaluateGnoExpression(DEFAULT_FACTORY_REALM, "ListTokens(1, 30)");
+    const listRaw = await evaluateGnoExpression(DEFAULT_FACTORY_REALM, "ListTokens(1, 50)");
     const entryRegex =
       /struct\{\("[^"]+"\s+string\),\("([^"]+)"\s+string\),\("([^"]+)"\s+string\),\((\d+)\s+int\)/g;
     const factoryMeta: Array<{ name: string; symbol: string; decimals: number }> = [];

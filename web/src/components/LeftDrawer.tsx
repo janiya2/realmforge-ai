@@ -69,6 +69,15 @@ function parseFactorySymbols(md: string): string[] {
   return seen.size > 0 ? Array.from(seen) : ["GBLD", "GSAI", "INNOX"];
 }
 
+function parseRealmForgeSymbols(md: string): string[] {
+  const seen = new Set<string>();
+  const matches = md.matchAll(/\(\$([A-Za-z0-9_]+)\)/g);
+  for (const m of matches) {
+    if (m[1]) seen.add(m[1].toUpperCase());
+  }
+  return Array.from(seen);
+}
+
 interface LeftDrawerProps {
   activeTab: RailTab;
   files: WorkspaceFile[];
@@ -94,6 +103,7 @@ interface LeftDrawerProps {
     decimals: number;
     supply: number;
     faucet: number;
+    target?: "realmforge" | "grc20factory";
   }) => Promise<void>;
   onGenerateAndDeployToken: (opts: {
     name: string;
@@ -102,8 +112,9 @@ interface LeftDrawerProps {
     supply: number;
     faucet: number;
   }) => Promise<void>;
-  onClaimFactoryFaucet: (symbol: string) => Promise<void>;
+  onClaimFactoryFaucet: (symbol: string, target?: "realmforge" | "grc20factory") => Promise<void>;
   factoryRenderText: string;
+  registryRenderText?: string;
   onRefreshFactory: () => void;
 
   // Chain Explorer
@@ -185,6 +196,7 @@ export default function LeftDrawer({
   onGenerateAndDeployToken,
   onClaimFactoryFaucet,
   factoryRenderText,
+  registryRenderText = "",
   onRefreshFactory,
   inspectPath,
   onChangeInspectPath,
@@ -235,20 +247,28 @@ export default function LeftDrawer({
   onOpenUsageModal,
 }: LeftDrawerProps) {
   // Token wizard state
-  const [tName, setTName] = React.useState("Forge Tavern Coin");
-  const [tSymbol, setTSymbol] = React.useState("FRGT");
+  const [factoryTarget, setFactoryTarget] = React.useState<"realmforge" | "grc20factory">("realmforge");
+  const [tName, setTName] = React.useState("RealmForge Coin");
+  const [tSymbol, setTSymbol] = React.useState("RFRG");
   const [tDecimals, setTDecimals] = React.useState(6);
   const [tSupply, setTSupply] = React.useState(1000000);
   const [tFaucet, setTFaucet] = React.useState(500);
-  const [claimSym, setClaimSym] = React.useState("GSAI");
+  const [claimSym, setClaimSym] = React.useState("RFRG");
 
   const factorySymbols = React.useMemo(
     () => parseFactorySymbols(factoryRenderText),
     [factoryRenderText]
   );
+  const realmforgeSymbols = React.useMemo(
+    () => parseRealmForgeSymbols(registryRenderText),
+    [registryRenderText]
+  );
   const cleanPreviewSym = tSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   const symbolTakenOnFactory =
-    Boolean(cleanPreviewSym) && factorySymbols.includes(cleanPreviewSym);
+    Boolean(cleanPreviewSym) &&
+    (factoryTarget === "realmforge"
+      ? realmforgeSymbols.includes(cleanPreviewSym)
+      : factorySymbols.includes(cleanPreviewSym));
 
   // Deploy & Locked Registry Path state
   const activeFile = files.find((f) => f.id === activeFileId);
@@ -404,6 +424,39 @@ export default function LeftDrawer({
 
             <div className="space-y-2.5 text-xs">
               <div>
+                <label className="block text-slate-400 mb-1 text-[11px]">Factory Registry Target</label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0D1117] border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFactoryTarget("realmforge");
+                      if (realmforgeSymbols.length > 0) setClaimSym(realmforgeSymbols[0]);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10.5px] font-bold transition cursor-pointer ${
+                      factoryTarget === "realmforge"
+                        ? "bg-amber-500/20 text-amber-200 border border-amber-400/40"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    RealmForge Core
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFactoryTarget("grc20factory");
+                      if (factorySymbols.length > 0) setClaimSym(factorySymbols[0]);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10.5px] font-bold transition cursor-pointer ${
+                      factoryTarget === "grc20factory"
+                        ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/40"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Shared grc20factory
+                  </button>
+                </div>
+              </div>
+              <div>
                 <label className="block text-slate-400 mb-1 text-[11px]">Token Name</label>
                 <input
                   value={tName}
@@ -464,6 +517,7 @@ export default function LeftDrawer({
                     decimals: tDecimals,
                     supply: tSupply,
                     faucet: tFaucet,
+                    target: factoryTarget,
                   })
                 }
                 disabled={Boolean(busyAction) || symbolTakenOnFactory || !cleanPreviewSym}
@@ -477,7 +531,9 @@ export default function LeftDrawer({
                 <span>
                   {symbolTakenOnFactory
                     ? `$${cleanPreviewSym} Already Exists (Pick New Symbol)`
-                    : `1-Click Factory Launch (-${AI_CREDIT_COSTS.token_launch} cr)`}
+                    : factoryTarget === "realmforge"
+                    ? `Launch on RealmForge (-${AI_CREDIT_COSTS.token_launch} cr)`
+                    : `Launch on grc20factory (-${AI_CREDIT_COSTS.token_launch} cr)`}
                 </span>
               </button>
 
@@ -486,7 +542,10 @@ export default function LeftDrawer({
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
                   <span>
                     <strong className="font-mono">${cleanPreviewSym}</strong> is already live on{" "}
-                    <code className="text-amber-300">grc20factory</code>. Pick a unique symbol or deploy Standalone below!
+                    <code className="text-amber-300">
+                      {factoryTarget === "realmforge" ? "realmforge_v803" : "grc20factory"}
+                    </code>
+                    . Pick a unique symbol or deploy Standalone below!
                   </span>
                 </div>
               )}
@@ -524,7 +583,7 @@ export default function LeftDrawer({
                 </button>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {factorySymbols.map((sym) => (
+                {(factoryTarget === "realmforge" ? realmforgeSymbols : factorySymbols).map((sym) => (
                   <button
                     key={sym}
                     type="button"
@@ -538,18 +597,23 @@ export default function LeftDrawer({
                     ${sym}
                   </button>
                 ))}
+                {factoryTarget === "realmforge" && realmforgeSymbols.length === 0 && (
+                  <span className="text-[10px] text-slate-500">
+                    No tokens on realmforge_v803 yet — launch one above!
+                  </span>
+                )}
               </div>
               <div className="flex gap-1.5">
                 <input
                   value={claimSym}
                   onChange={(e) => setClaimSym(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-                  placeholder="Symbol e.g. GSAI"
+                  placeholder={factoryTarget === "realmforge" ? "Symbol e.g. RFRG" : "Symbol e.g. GSAI"}
                   className="flex-1 bg-[#0D1117] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none focus:border-emerald-400"
                 />
                 <button
                   type="button"
-                  onClick={() => onClaimFactoryFaucet(claimSym)}
-                  disabled={Boolean(busyAction)}
+                  onClick={() => onClaimFactoryFaucet(claimSym, factoryTarget)}
+                  disabled={Boolean(busyAction) || !claimSym.trim()}
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   {busyAction === "claim-faucet" && <Loader2 className="w-3 h-3 animate-spin" />}
@@ -557,10 +621,15 @@ export default function LeftDrawer({
                 </button>
               </div>
               <div className="p-2.5 rounded-xl bg-[#0D1117] border border-slate-800 text-[11px] max-h-44 overflow-y-auto">
-                {factoryRenderText ? (
-                  <MarkdownRenderer text={factoryRenderText} className="text-[11px]" />
+                {(factoryTarget === "realmforge" ? registryRenderText : factoryRenderText) ? (
+                  <MarkdownRenderer
+                    text={factoryTarget === "realmforge" ? registryRenderText : factoryRenderText}
+                    className="text-[11px]"
+                  />
                 ) : (
-                  <span className="text-slate-500 font-mono">{`Querying ${factoryRealm}…`}</span>
+                  <span className="text-slate-500 font-mono">
+                    {`Querying ${factoryTarget === "realmforge" ? effectiveRegistry : factoryRealm}…`}
+                  </span>
                 )}
               </div>
             </div>

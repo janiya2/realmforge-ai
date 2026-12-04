@@ -127,6 +127,7 @@ export default function RealmForgeIdePage() {
   const [inspectLoading, setInspectLoading] = React.useState(false);
   const [inspection, setInspection] = React.useState<GnoRealmInspection | null>(null);
   const [factoryRenderText, setFactoryRenderText] = React.useState("");
+  const [registryRenderText, setRegistryRenderText] = React.useState("");
   const [registryRealm, setRegistryRealm] = React.useState(DEFAULT_REGISTRY_REALM);
   const [coreRealmDeployed, setCoreRealmDeployed] = React.useState(false);
 
@@ -304,6 +305,7 @@ export default function RealmForgeIdePage() {
       .then((insp) => {
         if (insp.files?.length > 0) {
           setCoreRealmDeployed(true);
+          void fetchGnoRender(targetReg).then(setRegistryRenderText).catch(() => {});
           return;
         }
         throw new Error("Empty registry realm");
@@ -312,7 +314,10 @@ export default function RealmForgeIdePage() {
         if (targetReg !== DEFAULT_REGISTRY_REALM) {
           setRegistryRealm(DEFAULT_REGISTRY_REALM);
           inspectGnoRealm(DEFAULT_REGISTRY_REALM)
-            .then((sharedInsp) => setCoreRealmDeployed(Boolean(sharedInsp.files?.length)))
+            .then((sharedInsp) => {
+              setCoreRealmDeployed(Boolean(sharedInsp.files?.length));
+              void fetchGnoRender(DEFAULT_REGISTRY_REALM).then(setRegistryRenderText).catch(() => {});
+            })
             .catch(() => setCoreRealmDeployed(false));
         } else {
           setCoreRealmDeployed(false);
@@ -679,6 +684,12 @@ export default function RealmForgeIdePage() {
       setShowLeft(true);
       if (tab === "optimize" && activeFile) {
         setStaticOpt(analyzeGnoGasAndStorage(activeFile.content));
+      }
+      if (tab === "token") {
+        void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
+        void fetchGnoRender(registryRealm || DEFAULT_REGISTRY_REALM)
+          .then(setRegistryRenderText)
+          .catch(() => {});
       }
     }
   };
@@ -1729,13 +1740,95 @@ export default function RealmForgeIdePage() {
     decimals: number;
     supply: number;
     faucet: number;
+    target?: "realmforge" | "grc20factory";
   }) => {
     const cleanSym = opts.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!cleanSym) {
-      appendLog("warn", "Enter a valid alphanumeric Token Symbol (e.g. FRGT).");
+      appendLog("warn", "Enter a valid alphanumeric Token Symbol (e.g. RFRG).");
       return;
     }
     if (!hasEnoughCredits("token_launch")) return;
+
+    const launchTarget = opts.target || "realmforge";
+    if (launchTarget === "realmforge") {
+      const addr = await requireWalletOrConnect();
+      if (!addr) return;
+
+      let targetReg = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
+      try {
+        const regCheck = await inspectGnoRealm(targetReg);
+        if (!regCheck?.funcs?.some((f) => f.FuncName === "LaunchToken")) {
+          targetReg = DEFAULT_REGISTRY_REALM;
+        }
+      } catch {
+        targetReg = DEFAULT_REGISTRY_REALM;
+      }
+
+      try {
+        const latestRegMd = await fetchGnoRender(targetReg);
+        setRegistryRenderText(latestRegMd);
+        if (new RegExp(`\\(\\$${cleanSym}\\)`, "i").test(latestRegMd)) {
+          appendLog(
+            "warn",
+            `$${cleanSym} is already registered on ${targetReg}! Pick a unique symbol or deploy Standalone.`
+          );
+          return;
+        }
+      } catch {
+        // continue cleanly
+      }
+
+      setBusyAction("factory-token");
+      appendLog("info", `Calling ${targetReg}.LaunchToken(${opts.name}, ${cleanSym}) via Adena...`);
+      try {
+        const { txHash } = await callGnoRealmFunction({
+          caller: addr,
+          pkgPath: targetReg,
+          func: "LaunchToken",
+          args: [
+            opts.name,
+            cleanSym,
+            String(opts.decimals),
+            String(opts.supply),
+            String(opts.faucet),
+          ],
+          memo: `Launch GRC20 Token ${cleanSym} on RealmForge`,
+        });
+        recordCreditEvent(
+          "token_launch",
+          `RealmForge Token $${cleanSym}`,
+          -AI_CREDIT_COSTS.token_launch,
+          0,
+          targetReg
+        );
+        appendLog(
+          "tx",
+          `GRC20 Token $${cleanSym} launched live on ${targetReg} (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
+          txHash
+        );
+        const md = await fetchGnoRender(targetReg);
+        setRegistryRenderText(md);
+        setRenderedTitle(targetReg);
+        setRenderedMarkdown(md);
+        await finalizeWalletTx(
+          addr,
+          {
+            kind: "token",
+            title: `Launched $${cleanSym}`,
+            subtitle: `${opts.name} (${opts.decimals} dec) via RealmForge`,
+            realmPath: targetReg,
+            symbol: cleanSym,
+            txHash,
+          },
+          [targetReg]
+        );
+      } catch (err: unknown) {
+        appendLog("error", `RealmForge token launch failed: ${getErrorMessage(err)}`);
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
 
     // Pre-check live grc20factory symbols before opening Adena to avoid "token already exists"
     try {
@@ -1784,6 +1877,7 @@ export default function RealmForgeIdePage() {
       );
       const md = await fetchGnoRender(DEFAULT_FACTORY_REALM);
       setFactoryRenderText(md);
+      setRenderedTitle(DEFAULT_FACTORY_REALM);
       setRenderedMarkdown(md);
       await finalizeWalletTx(addr, {
         kind: "token",
@@ -1897,11 +1991,58 @@ export default function RealmForgeIdePage() {
     }
   };
 
-  const handleClaimFactoryFaucet = async (symbol: string) => {
+  const handleClaimFactoryFaucet = async (
+    symbol: string,
+    target: "realmforge" | "grc20factory" = "grc20factory"
+  ) => {
     const addr = await requireWalletOrConnect();
     const cleanSym = symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!addr || !cleanSym) return;
     setBusyAction("claim-faucet");
+
+    if (target === "realmforge") {
+      let targetReg = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
+      try {
+        const regCheck = await inspectGnoRealm(targetReg);
+        if (!regCheck?.funcs?.some((f) => f.FuncName === "FaucetClaim")) {
+          targetReg = DEFAULT_REGISTRY_REALM;
+        }
+      } catch {
+        targetReg = DEFAULT_REGISTRY_REALM;
+      }
+
+      appendLog("info", `Claiming $${cleanSym} from ${targetReg}.FaucetClaim via Adena...`);
+      try {
+        const { txHash } = await callGnoRealmFunction({
+          caller: addr,
+          pkgPath: targetReg,
+          func: "FaucetClaim",
+          args: [cleanSym],
+          memo: `Claim $${cleanSym} faucet on RealmForge`,
+        });
+        appendLog("tx", `Claimed $${cleanSym} tokens from ${targetReg}! TxHash: ${txHash}`, txHash);
+        const md = await fetchGnoRender(targetReg);
+        setRegistryRenderText(md);
+        await finalizeWalletTx(
+          addr,
+          {
+            kind: "faucet",
+            title: `Claimed $${cleanSym} Faucet`,
+            subtitle: `FaucetClaim via ${targetReg}`,
+            realmPath: targetReg,
+            symbol: cleanSym,
+            txHash,
+          },
+          [targetReg]
+        );
+      } catch (err: unknown) {
+        appendLog("error", `RealmForge faucet claim failed: ${getErrorMessage(err)}`);
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
+
     appendLog("info", `Claiming $${cleanSym} faucet tokens via Adena...`);
     try {
       const { txHash } = await callGnoRealmFunction({
@@ -2435,9 +2576,13 @@ export default function RealmForgeIdePage() {
               onGenerateAndDeployToken={handleGenerateAndDeployToken}
               onClaimFactoryFaucet={handleClaimFactoryFaucet}
               factoryRenderText={factoryRenderText}
-              onRefreshFactory={() =>
-                fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {})
-              }
+              registryRenderText={registryRenderText}
+              onRefreshFactory={() => {
+                void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
+                void fetchGnoRender(registryRealm || DEFAULT_REGISTRY_REALM)
+                  .then(setRegistryRenderText)
+                  .catch(() => {});
+              }}
               inspectPath={inspectPath}
               onChangeInspectPath={setInspectPath}
               inspectLoading={inspectLoading}
