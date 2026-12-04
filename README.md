@@ -5,7 +5,7 @@
 > **Notice:** *RealmForge AI is an independent open-source community developer tool built for the Gnome Tavern Hackathon. It is not affiliated with, endorsed by, or an official product of Gno.land.*
 
 [![CI (GnoVM + Web Security)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml)
-[![Next.js](https://img.shields.io/badge/Next.js-15.2.3-black?logo=next.js)](https://nextjs.org/)
+[![Next.js](https://img.shields.io/badge/Next.js-15.5.29-black?logo=next.js)](https://nextjs.org/)
 [![Target Network](https://img.shields.io/badge/Network-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
 [![Auth](https://img.shields.io/badge/Auth-Pure%20Adena%20Web3-10b981)](https://adena.app/)
 [![Database](https://img.shields.io/badge/Storage-Upstash%20Redis%20Atomic%20%2B%20On--Chain-6366f1)](#architecture)
@@ -118,7 +118,7 @@ realmforge-ai/
 │       └── realmforge_test.gno            # Unit tests covering token lifecycle & audit stamping
 ├── web/
 │   ├── .env.example                       # Environment template (Gemini + Onyx-1 RPC + Treasury)
-│   ├── package.json                       # Next.js 15.2.3, React 19, Monaco, Lucide, Tailwind v4
+│   ├── package.json                       # Next.js 15.5.29, React 19, Monaco, Lucide, Tailwind v4
 │   ├── tsconfig.test.json                 # Standalone compiler config for runtime security tests
 │   ├── tests/
 │   │   └── security-suite.ts              # Automated verification for SHA-256, analyzer & Protobuf TX
