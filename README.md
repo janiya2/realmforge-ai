@@ -4,6 +4,7 @@
 
 > **Notice:** *RealmForge AI is an independent open-source community developer tool built for the Gnome Tavern Hackathon. It is not affiliated with, endorsed by, or an official product of Gno.land.*
 
+[![Live App](https://img.shields.io/badge/Live%20IDE-Vercel%20Onyx--1-00d4ff?logo=vercel)](https://realmforge-ai-two.vercel.app)
 [![CI (GnoVM + Web Security)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15.5.29-black?logo=next.js)](https://nextjs.org/)
 [![Target Network](https://img.shields.io/badge/Network-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
@@ -208,6 +209,8 @@ Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx`
 
 ## Live On-Chain Deployments (`onyx-1`)
 
+- **Live Hosted Web IDE (Vercel Production + Upstash Redis):**
+  - App URL: https://realmforge-ai-two.vercel.app
 - **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9 — Live & Verified):**
   - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803`
   - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803

@@ -260,9 +260,7 @@ export default function LeftDrawer({
   const [deployPkgName, setDeployPkgName] = React.useState(defaultSlug);
   const [registryUnlocked, setRegistryUnlocked] = React.useState(false);
 
-  const canonicalRegistry = walletAddress
-    ? `gno.land/r/${walletAddress}/realmforge`
-    : DEFAULT_REGISTRY_REALM;
+  const canonicalRegistry = DEFAULT_REGISTRY_REALM;
   const effectiveRegistry = registryRealm.trim() || canonicalRegistry;
   const walletNamespace = `gno.land/r/${walletAddress || "YOUR_GNO_ADDR"}/`;
   const safePkgSlug =
@@ -275,9 +273,26 @@ export default function LeftDrawer({
   const [funcArgs, setFuncArgs] = React.useState<Record<string, string[]>>({});
   const [sendUgnotStr, setSendUgnotStr] = React.useState("0");
   const [stampFeeStr, setStampFeeStr] = React.useState("10000");
-  const [qevalExpr, setQevalExpr] = React.useState("TotalSupply()");
+  const [qevalExpr, setQevalExpr] = React.useState("ListTokens(1, 10)");
+  const lastAutoExprRef = React.useRef("ListTokens(1, 10)");
   const [qevalOutput, setQevalOutput] = React.useState("");
   const [qevalLoading, setQevalLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    const nextPreset = inspectPath.includes("grc20factory")
+      ? "ListTokens(1, 10)"
+      : inspectPath.includes("wugnot")
+      ? "TotalSupply()"
+      : inspectPath.includes("grc20reg")
+      ? 'Render("")'
+      : inspectPath.includes("realmforge") || inspectPath.includes("gnoforge")
+      ? "GetRegistryJSON()"
+      : null;
+    if (!nextPreset) return;
+    const prevAuto = lastAutoExprRef.current;
+    lastAutoExprRef.current = nextPreset;
+    setQevalExpr((cur) => (cur.trim() === "" || cur === prevAuto ? nextPreset : cur));
+  }, [inspectPath]);
   const [copiedHash, setCopiedHash] = React.useState(false);
   const [deployPathExists, setDeployPathExists] = React.useState(false);
 
@@ -581,6 +596,7 @@ export default function LeftDrawer({
                   key={p.path}
                   type="button"
                   onClick={() => {
+                    lastAutoExprRef.current = p.expr;
                     setQevalExpr(p.expr);
                     setQevalOutput("");
                     onRunInspect(p.path);
@@ -622,7 +638,7 @@ export default function LeftDrawer({
                 <input
                   value={qevalExpr}
                   onChange={(e) => setQevalExpr(e.target.value)}
-                  placeholder='Render("") or TotalSupply()'
+                  placeholder='ListTokens(1, 10) or Render("")'
                   className="flex-1 bg-[#161B26] border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-white outline-none focus:border-emerald-400"
                 />
                 <button

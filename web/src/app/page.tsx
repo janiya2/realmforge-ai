@@ -299,12 +299,25 @@ export default function RealmForgeIdePage() {
       })
       .catch(() => {});
 
-    const targetReg = localStorage.getItem("realmforge_registry_realm") || DEFAULT_REGISTRY_REALM;
+    const targetReg = localStorage.getItem("realmforge_registry_realm")?.trim() || DEFAULT_REGISTRY_REALM;
     inspectGnoRealm(targetReg)
       .then((insp) => {
-        if (insp.files?.length > 0) setCoreRealmDeployed(true);
+        if (insp.files?.length > 0) {
+          setCoreRealmDeployed(true);
+          return;
+        }
+        throw new Error("Empty registry realm");
       })
-      .catch(() => setCoreRealmDeployed(false));
+      .catch(() => {
+        if (targetReg !== DEFAULT_REGISTRY_REALM) {
+          setRegistryRealm(DEFAULT_REGISTRY_REALM);
+          inspectGnoRealm(DEFAULT_REGISTRY_REALM)
+            .then((sharedInsp) => setCoreRealmDeployed(Boolean(sharedInsp.files?.length)))
+            .catch(() => setCoreRealmDeployed(false));
+        } else {
+          setCoreRealmDeployed(false);
+        }
+      });
   }, [appendLog]);
 
   React.useEffect(() => {
@@ -908,9 +921,10 @@ export default function RealmForgeIdePage() {
       const personalCore = `gno.land/r/${addr}/realmforge`;
       if (existingVault) {
         loadedWalletRef.current = addr;
+        const vaultReg = existingVault.registryRealm?.trim() || DEFAULT_REGISTRY_REALM;
         applyVaultState({
           ...existingVault,
-          registryRealm: existingVault.registryRealm?.trim() || personalCore,
+          registryRealm: vaultReg,
         });
         appendLog(
           "info",
@@ -923,8 +937,7 @@ export default function RealmForgeIdePage() {
         }).catch(() => null);
       } else {
         const snap = draftSnapshotRef.current;
-        const targetReg =
-          snap.registryRealm === DEFAULT_REGISTRY_REALM ? personalCore : snap.registryRealm;
+        const targetReg = snap.registryRealm?.trim() || DEFAULT_REGISTRY_REALM;
         const initialVault: WalletVaultData = {
           version: 1,
           walletAddress: addr,
@@ -958,18 +971,32 @@ export default function RealmForgeIdePage() {
       }
       await handleRefreshWallet(addr);
 
-      const effectiveReg = existingVault?.registryRealm || personalCore;
-      inspectGnoRealm(effectiveReg)
+      const candidateReg = existingVault?.registryRealm?.trim() || personalCore;
+      inspectGnoRealm(candidateReg)
         .then((insp) => {
           if (insp.files?.length > 0) {
             setCoreRealmDeployed(true);
+            setRegistryRealm(candidateReg);
             setInspection(insp);
-            setInspectPath(effectiveReg);
+            setInspectPath(candidateReg);
+            void refreshPortfolio(addr, [candidateReg]);
+            return;
           }
+          throw new Error("Empty candidate registry");
         })
-        .catch(() => setCoreRealmDeployed(false));
-
-      void refreshPortfolio(addr, [effectiveReg]);
+        .catch(() => {
+          setRegistryRealm(DEFAULT_REGISTRY_REALM);
+          setInspectPath(DEFAULT_REGISTRY_REALM);
+          inspectGnoRealm(DEFAULT_REGISTRY_REALM)
+            .then((sharedInsp) => {
+              if (sharedInsp.files?.length > 0) {
+                setCoreRealmDeployed(true);
+                setInspection(sharedInsp);
+              }
+            })
+            .catch(() => setCoreRealmDeployed(false));
+          void refreshPortfolio(addr, [DEFAULT_REGISTRY_REALM]);
+        });
     },
     [appendLog, applyVaultState, handleRefreshWallet, refreshPortfolio]
   );
@@ -1611,7 +1638,7 @@ export default function RealmForgeIdePage() {
     const badge = deriveSelfAttestedBadge(score);
     const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
     const targetPath = activeFile.pkgPath || `gno.land/r/${addr}/${activeFile.name.replace(/\.gno$/, "")}`;
-    const targetRegistry = registryRealm.trim() || `gno.land/r/${addr}/realmforge`;
+    const targetRegistry = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
     const reportHash =
       aiAuditResult?.reportHash && isValidSha256Digest(aiAuditResult.reportHash)
         ? aiAuditResult.reportHash
@@ -1619,21 +1646,44 @@ export default function RealmForgeIdePage() {
     const engineLabel = aiAuditResult ? "gemini-2.5-flash+static-v3" : "realmforge-static-v3";
 
     setBusyAction("stamp-audit");
-    appendLog("info", `Requesting Adena signature to publish SHA-256 Audit Certificate to ${targetRegistry}...`);
     try {
-      let hasAttestedV3 = false;
+      let resolvedRegistry = targetRegistry;
+      let regInspect: GnoRealmInspection | null = null;
       try {
-        const regInspect = await inspectGnoRealm(targetRegistry);
-        hasAttestedV3 = Boolean(
-          regInspect?.funcs?.some((f) => f.FuncName === "PublishAuditAttested")
-        );
+        regInspect = await inspectGnoRealm(resolvedRegistry);
       } catch {
-        hasAttestedV3 = false;
+        regInspect = null;
       }
 
+      if (!regInspect?.funcs?.length && resolvedRegistry !== DEFAULT_REGISTRY_REALM) {
+        appendLog(
+          "warn",
+          `Registry ${resolvedRegistry} is not deployed on onyx-1 yet — routing audit stamp to shared live registry ${DEFAULT_REGISTRY_REALM}.`
+        );
+        resolvedRegistry = DEFAULT_REGISTRY_REALM;
+        setRegistryRealm(DEFAULT_REGISTRY_REALM);
+        try {
+          regInspect = await inspectGnoRealm(resolvedRegistry);
+        } catch {
+          regInspect = null;
+        }
+      }
+
+      if (!regInspect?.funcs?.length) {
+        appendLog(
+          "error",
+          `Audit registry realm ${resolvedRegistry} was not found on onyx-1. Deploy a RealmForge core contract or switch to the shared live registry.`
+        );
+        return;
+      }
+
+      setCoreRealmDeployed(true);
+      const hasAttestedV3 = regInspect.funcs.some((f) => f.FuncName === "PublishAuditAttested");
+
+      appendLog("info", `Requesting Adena signature to publish SHA-256 Audit Certificate to ${resolvedRegistry}...`);
       const { txHash } = await callGnoRealmFunction({
         caller: addr,
-        pkgPath: targetRegistry,
+        pkgPath: resolvedRegistry,
         func: hasAttestedV3 ? "PublishAuditAttested" : "PublishAudit",
         args: hasAttestedV3
           ? [
@@ -1650,8 +1700,8 @@ export default function RealmForgeIdePage() {
         memo: `RealmForge Audit Stamp (${badge}): ${score}/100`,
       });
       appendLog("tx", `On-Chain Audit Certificate published! TxHash: ${txHash}`, txHash);
-      const md = await fetchGnoRender(targetRegistry);
-      setRenderedTitle(targetRegistry);
+      const md = await fetchGnoRender(resolvedRegistry);
+      setRenderedTitle(resolvedRegistry);
       setRenderedMarkdown(md);
       await finalizeWalletTx(
         addr,
@@ -1659,11 +1709,11 @@ export default function RealmForgeIdePage() {
           kind: "audit",
           title: `Audit Stamped (${score}/100)`,
           subtitle: `${targetPath} · ${badge}`,
-          realmPath: targetRegistry,
+          realmPath: resolvedRegistry,
           txHash,
           score,
         },
-        [targetRegistry]
+        [resolvedRegistry]
       );
     } catch (err: unknown) {
       appendLog("error", `Stamp transaction failed: ${getErrorMessage(err)}`);
