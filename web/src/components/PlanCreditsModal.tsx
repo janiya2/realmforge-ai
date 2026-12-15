@@ -729,7 +729,9 @@ export default function PlanCreditsModal({
                           <div className="space-y-1">
                             <div className="font-semibold text-rose-100">{checkoutError}</div>
                             <div className="text-[10.5px] text-rose-200/80">
-                              Tip: If Chrome&apos;s Adena Side Panel is open on the right, close it (×), make sure Adena is unlocked on Onyx-1, and click Upgrade again.
+                              {checkoutError.includes("TxHash:")
+                                ? "Your Onyx-1 transfer was submitted; block indexing can take a few seconds. You can inspect this TxHash in Deployment Intel or wait a moment before retrying."
+                                : "Tip: If Chrome's Adena Side Panel is open on the right, close it (×), make sure Adena is unlocked on Onyx-1, and click Upgrade again."}
                             </div>
                           </div>
                         </div>

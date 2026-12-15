@@ -708,6 +708,17 @@ test("Final Backend Hardening: tx_result schema confirmation, provider-strict IP
   });
   assert.equal(emptyRb.ok, false);
 
+  // Tendermint /tm2 /tx indexing miss wraps "Could not find tx result" inside "Internal error"
+  const pendingTxResp = validateOnyxRpcTxResponse({
+    error: {
+      code: -32603,
+      message: "Internal error",
+      data: "Could not find tx result for hash #ABCD",
+    },
+  });
+  assert.equal(pendingTxResp.ok, false);
+  assert.ok(pendingTxResp.error.toLowerCase().includes("not found"));
+
   // 2. Vercel env ignores forged cf-connecting-ip / x-forwarded-for & unknown prod ignores untrusted forwarded headers
   const spoofedVercel = {
     headers: new Headers({

@@ -1580,7 +1580,7 @@ export default function RealmForgeIdePage() {
         memo: `RealmForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
       });
 
-      setPlanModalStep("Confirming Onyx-1 transaction & crediting your Wallet Vault...");
+      setPlanModalStep("Waiting for Onyx-1 block confirmation & crediting your Wallet Vault...");
       let verifyOk = false;
       let verifyData: {
         verified?: boolean;
@@ -1599,19 +1599,28 @@ export default function RealmForgeIdePage() {
           verifyOk = true;
           break;
         }
+        const errLower = typeof verifyData.error === "string" ? verifyData.error.toLowerCase() : "";
         if (
-          typeof verifyData.error === "string" &&
-          verifyData.error.toLowerCase().includes("not found") &&
+          (errLower.includes("not found") ||
+            errLower.includes("could not find") ||
+            errLower.includes("indexing") ||
+            errLower.includes("internal error") ||
+            errLower.includes("http 5")) &&
           attempt < 2
         ) {
-          await new Promise((r) => setTimeout(r, 1800));
+          setPlanModalStep(
+            `Waiting for Onyx-1 block finality (${attempt + 2}/3) for Tx ${txHash.slice(0, 10)}…`
+          );
+          await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
         break;
       }
 
       if (!verifyOk) {
-        throw new Error(verifyData.error || "On-chain payment verification failed.");
+        throw new Error(
+          `${verifyData.error || "On-chain payment verification failed."} (TxHash: ${txHash})`
+        );
       }
 
       appendLog(

@@ -1809,7 +1809,12 @@ export interface OnyxRpcTxJson {
       };
     };
   };
-  error?: { message?: string };
+  error?: { code?: number | string; message?: string; data?: string };
+}
+
+function isOnyxTxPendingMessage(msg?: string | null): boolean {
+  if (!msg) return false;
+  return /could not find tx|not found|still indexing|internal error|unknown tx/i.test(msg);
 }
 
 /**
@@ -1819,8 +1824,12 @@ export interface OnyxRpcTxJson {
 export function validateOnyxRpcTxResponse(
   json: OnyxRpcTxJson
 ): { ok: true; height: string; rawTxBase64: string } | { ok: false; error: string } {
-  if (json.error?.message || !json.result) {
-    return { ok: false, error: json.error?.message || "Transaction not found yet on Onyx-1." };
+  if (json.error?.message || json.error?.data || !json.result) {
+    const combined = [json.error?.message, json.error?.data].filter(Boolean).join(": ");
+    if (/could not find tx|not found/i.test(combined)) {
+      return { ok: false, error: "Transaction not found yet on Onyx-1 (still indexing block)." };
+    }
+    return { ok: false, error: combined || "Transaction not found yet on Onyx-1." };
   }
   const heightNum = Number(json.result.height || "0");
   if (!Number.isFinite(heightNum) || heightNum <= 0) {
@@ -1883,16 +1892,47 @@ export async function verifyOnyxBoostTx(params: {
   }
 
   const rpcUrl = process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land";
-  const res = await fetch(`${rpcUrl}/tx?hash=${encodeURIComponent(hashParam)}`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!res.ok) {
-    return { ok: false, error: `Onyx-1 RPC /tx lookup failed (HTTP ${res.status}).` };
+
+  let validated: { ok: true; height: string; rawTxBase64: string } | { ok: false; error: string } = {
+    ok: false,
+    error: "Transaction not found yet on Onyx-1.",
+  };
+
+  // Onyx-1 `broadcast_tx_sync` returns txHash immediately while block commit/indexing takes ~2-6s.
+  // Poll cleanly inside verification so paid upgrades settle in one request without false "Internal error".
+  const maxPolls = 6;
+  for (let poll = 0; poll < maxPolls; poll++) {
+    const res = await fetch(`${rpcUrl}/tx?hash=${encodeURIComponent(hashParam)}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(12_000),
+    });
+    const json = (await res.json().catch(() => null)) as OnyxRpcTxJson | null;
+    if (!res.ok) {
+      const rpcErr = [json?.error?.message, json?.error?.data].filter(Boolean).join(": ");
+      const httpMsg = rpcErr || `Onyx-1 RPC /tx lookup failed (HTTP ${res.status}).`;
+      if (isOnyxTxPendingMessage(httpMsg) && poll < maxPolls - 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      return {
+        ok: false,
+        error: isOnyxTxPendingMessage(httpMsg)
+          ? "Transaction not found yet on Onyx-1 (still indexing block). Please retry in a few seconds."
+          : httpMsg,
+      };
+    }
+
+    validated = validateOnyxRpcTxResponse(json || {});
+    if (validated.ok) {
+      break;
+    }
+    if (isOnyxTxPendingMessage(validated.error) && poll < maxPolls - 1) {
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    break;
   }
 
-  const json = (await res.json()) as OnyxRpcTxJson;
-  const validated = validateOnyxRpcTxResponse(json);
   if (!validated.ok) {
     return validated;
   }
