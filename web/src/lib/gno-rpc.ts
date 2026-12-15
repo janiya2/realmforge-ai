@@ -174,11 +174,13 @@ export async function fetchAuditHistoryPage(
     const [pageRaw, countRaw] = await Promise.all([
       evaluateGnoExpression(
         registryRealm,
-        `GetAuditHistoryPage(${JSON.stringify(cleanTarget)}, ${Math.max(0, offset)}, ${Math.max(1, limit)})`
+        `GetAuditHistoryPage(${JSON.stringify(cleanTarget)}, ${Math.max(0, offset)}, ${Math.max(1, limit)})`,
+        { allowNotFound: true }
       ),
       evaluateGnoExpression(
         registryRealm,
-        `GetAuditCountForTarget(${JSON.stringify(cleanTarget)})`
+        `GetAuditCountForTarget(${JSON.stringify(cleanTarget)})`,
+        { allowNotFound: true }
       ).catch(() => "(0 int)"),
     ]);
 
@@ -212,13 +214,22 @@ export async function fetchAuditHistoryPage(
   }
 }
 
-export async function evaluateGnoExpression(pkgPath: string, expr: string): Promise<string> {
+export async function evaluateGnoExpression(
+  pkgPath: string,
+  expr: string,
+  options?: { allowNotFound?: boolean }
+): Promise<string> {
   const res = await fetch("/api/gno", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "qeval", path: pkgPath, expr }),
+    body: JSON.stringify({
+      action: "qeval",
+      path: pkgPath,
+      expr,
+      ...(options?.allowNotFound ? { allowNotFound: true } : {}),
+    }),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "qeval failed");
+  if (!res.ok || data.missing) throw new Error(data.error || "qeval failed");
   return data.result || "";
 }

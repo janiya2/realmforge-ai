@@ -85,20 +85,60 @@ function getAdena(): AdenaProvider {
   return provider;
 }
 
+function withAdenaTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  });
+}
+
+function isAdenaUserRejection(msg?: string): boolean {
+  const lower = (msg || "").toLowerCase();
+  return (
+    lower.includes("reject") ||
+    lower.includes("denied") ||
+    lower.includes("cancel") ||
+    lower.includes("declin") ||
+    lower.includes("user closed")
+  );
+}
+
 export async function connectAdenaWallet(): Promise<AdenaAccountData> {
   const adena = getAdena();
-  await adena.AddEstablish("RealmForge AI — Remix IDE & Token Studio for Gno.land");
+  const establishRes = await withAdenaTimeout(
+    adena.AddEstablish("RealmForge AI — Remix IDE & Token Studio for Gno.land"),
+    25_000,
+    "Adena connection prompt timed out — close any open Adena Side Panel (×) or pending popup, unlock Adena, and retry."
+  );
+  if (
+    establishRes?.status === "failure" &&
+    establishRes.type !== "ALREADY_CONNECTED" &&
+    !String(establishRes.message || "").toLowerCase().includes("already connected")
+  ) {
+    throw new Error(establishRes.message || "Adena connection was rejected.");
+  }
 
   // Best-effort switch to onyx-1 testnet if supported by extension
   try {
     if (typeof adena.SwitchNetwork === "function") {
-      await adena.SwitchNetwork("onyx-1");
+      await withAdenaTimeout(Promise.resolve(adena.SwitchNetwork("onyx-1")), 10_000, "SwitchNetwork timed out");
     }
   } catch {
     // Ignore if already on onyx-1 or user manually manages network
   }
 
-  const res: AdenaResponse<AdenaAccountData> = await adena.GetAccount();
+  const res: AdenaResponse<AdenaAccountData> = await withAdenaTimeout(
+    adena.GetAccount(),
+    15_000,
+    "Adena GetAccount timed out — unlock Adena Wallet and retry."
+  );
   if (res?.status !== "success" || !res.data?.address) {
     throw new Error(res?.message || "Failed to fetch Adena account.");
   }
@@ -159,7 +199,7 @@ async function executeAdenaContract(
     timeoutId = setTimeout(() => {
       reject(
         new Error(
-          "Adena response timed out — close any open Adena popup (or click Unlock UI) and retry."
+          "Adena response timed out — close any open Adena Side Panel (×) or extension popup (or click Unlock UI) and retry."
         )
       );
     }, ADENA_CONTRACT_TIMEOUT_MS);
@@ -292,62 +332,122 @@ export type AdenaWalletChallengeProof =
       encodedTransaction: string;
     };
 
+export interface AdenaChallengeSignResult {
+  proof: AdenaWalletChallengeProof | null;
+  error?: string;
+  rejected?: boolean;
+}
+
 /**
  * Requests an off-chain cryptographic signature proving wallet ownership:
  * 1. Prefers Adena `SignArbitrary` (ADR-036 `sign/MsgSignData`, Fee: None, works even with 0 GNOT).
- * 2. Falls back to non-broadcast `SignTx` ONLY when the account holds >= 0.1 GNOT so Adena's
- *    network-fee validator enables Approve (with 0-fee SignTx disabled by Adena UI).
+ * 2. Falls back to non-broadcast `SignTx` when SignArbitrary is unavailable OR fails non-interactively
+ *    and the account holds >= 0.1 GNOT so Adena's network-fee validator enables Approve.
  */
+export async function signWalletChallengeDetailed(
+  address: string,
+  challengeMessage: string,
+  balanceUgnot = 0
+): Promise<AdenaChallengeSignResult> {
+  if (typeof window === "undefined") {
+    return { proof: null, error: "Wallet signing is only available in the browser." };
+  }
+  const adena = (window as WindowWithAdena).adena;
+  if (!adena) {
+    return { proof: null, error: "Adena Wallet extension was not detected." };
+  }
+
+  let primaryError: string | undefined;
+
+  if (typeof adena.SignArbitrary === "function") {
+    try {
+      const res = await withAdenaTimeout(
+        adena.SignArbitrary({
+          signer: address,
+          data: challengeMessage,
+        }),
+        45_000,
+        "Adena signature prompt timed out — if Adena's Chrome Side Panel is open on the right, close it (×) and click Retry."
+      );
+      if (res?.status === "success" && res.data?.signature?.signature) {
+        return { proof: { kind: "arbitrary", arbitraryProof: res.data } };
+      }
+      const msg = res?.message || "Adena SignArbitrary did not complete.";
+      if (isAdenaUserRejection(msg)) {
+        return {
+          proof: null,
+          rejected: true,
+          error: `Wallet authentication rejected in Adena (${msg}). Approve the free signature challenge before checkout.`,
+        };
+      }
+      primaryError = msg;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err || "Adena SignArbitrary failed");
+      if (isAdenaUserRejection(msg)) {
+        return {
+          proof: null,
+          rejected: true,
+          error: `Wallet authentication cancelled in Adena (${msg}).`,
+        };
+      }
+      primaryError = msg;
+    }
+  }
+
+  // Fallback for Adena builds lacking SignArbitrary or failing ADR-036: requires >= 0.1 GNOT for Approve UI
+  if (typeof adena.SignTx !== "function" || balanceUgnot < 100_000) {
+    return {
+      proof: null,
+      error:
+        primaryError ||
+        "Adena could not open the wallet authentication prompt. Close any open Adena Side Panel (×), unlock Adena, and retry.",
+    };
+  }
+
+  try {
+    const res = await withAdenaTimeout(
+      adena.SignTx({
+        messages: [
+          {
+            type: "/bank.MsgSend",
+            value: {
+              from_address: address,
+              to_address: address,
+              amount: "1ugnot",
+            },
+          },
+        ],
+        gasFee: 100_000,
+        gasWanted: 2_000_000,
+        memo: challengeMessage,
+      }),
+      45_000,
+      "Adena SignTx prompt timed out — close any open Adena Side Panel (×) and retry."
+    );
+    if (res?.status === "success" && res.data?.encodedTransaction) {
+      return { proof: { kind: "signtx", encodedTransaction: res.data.encodedTransaction } };
+    }
+    const fallbackMsg = res?.message || primaryError || "Adena signature failed.";
+    return {
+      proof: null,
+      rejected: isAdenaUserRejection(fallbackMsg),
+      error: fallbackMsg,
+    };
+  } catch (err: unknown) {
+    const fallbackMsg = err instanceof Error ? err.message : String(err || primaryError || "Adena signature failed");
+    return {
+      proof: null,
+      rejected: isAdenaUserRejection(fallbackMsg),
+      error: fallbackMsg,
+    };
+  }
+}
+
 export async function signWalletChallengeWithAdena(
   address: string,
   challengeMessage: string,
   balanceUgnot = 0
 ): Promise<AdenaWalletChallengeProof | null> {
-  if (typeof window === "undefined") return null;
-  const adena = (window as WindowWithAdena).adena;
-  if (!adena) return null;
-
-  if (typeof adena.SignArbitrary === "function") {
-    try {
-      const res = await adena.SignArbitrary({
-        signer: address,
-        data: challengeMessage,
-      });
-      if (res?.status === "success" && res.data?.signature?.signature) {
-        return { kind: "arbitrary", arbitraryProof: res.data };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Fallback for Adena builds lacking SignArbitrary: requires non-zero gasFee/amount for Approve UI
-  if (typeof adena.SignTx !== "function" || balanceUgnot < 100_000) {
-    return null;
-  }
-
-  try {
-    const res = await adena.SignTx({
-      messages: [
-        {
-          type: "/bank.MsgSend",
-          value: {
-            from_address: address,
-            to_address: address,
-            amount: "1ugnot",
-          },
-        },
-      ],
-      gasFee: 100_000,
-      gasWanted: 2_000_000,
-      memo: challengeMessage,
-    });
-    if (res?.status === "success" && res.data?.encodedTransaction) {
-      return { kind: "signtx", encodedTransaction: res.data.encodedTransaction };
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  const res = await signWalletChallengeDetailed(address, challengeMessage, balanceUgnot);
+  return res.proof;
 }

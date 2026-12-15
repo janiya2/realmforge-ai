@@ -19,6 +19,7 @@ import {
   Rocket,
   ArrowUpRight,
   ArrowDownRight,
+  AlertTriangle,
 } from "lucide-react";
 import { fetchGnoBalance } from "@/lib/gno-rpc";
 import {
@@ -51,9 +52,12 @@ interface PlanCreditsModalProps {
   creditBudget: number;
   creditHistory: CreditUsageEntry[];
   upgrading: boolean;
+  checkoutError?: string | null;
+  checkoutStep?: string | null;
   initialView?: "plans" | "usage";
   upgradeReceipt: PlanUpgradeReceipt | null;
   onDismissReceipt: () => void;
+  onDismissError?: () => void;
   onClose: () => void;
   onOpenLogin: () => void;
   onSwitchTier: (tierId: PlanTierId) => void;
@@ -137,9 +141,12 @@ export default function PlanCreditsModal({
   creditBudget,
   creditHistory,
   upgrading,
+  checkoutError,
+  checkoutStep,
   initialView = "plans",
   upgradeReceipt,
   onDismissReceipt,
+  onDismissError,
   onClose,
   onOpenLogin,
   onSwitchTier,
@@ -615,7 +622,10 @@ export default function PlanCreditsModal({
                           <button
                             key={tid}
                             type="button"
-                            onClick={() => setSelectedTier(tid)}
+                            onClick={() => {
+                              setSelectedTier(tid);
+                              onDismissError?.();
+                            }}
                             className={`p-3 rounded-xl border text-left transition cursor-pointer ${cardStyle}`}
                           >
                             <div className="flex items-center justify-between gap-1.5">
@@ -701,6 +711,40 @@ export default function PlanCreditsModal({
                   </div>
 
                   <div className="space-y-2 pt-1">
+                    {upgrading && checkoutStep && (
+                      <div className="rounded-xl bg-sky-500/10 border border-sky-400/35 px-3 py-2.5 text-[11px] text-sky-200 flex items-start gap-2">
+                        <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-white">{checkoutStep}</div>
+                          <div className="text-[10.5px] text-sky-200/80">
+                            If Adena doesn&apos;t pop up automatically, close Chrome&apos;s open Adena Side Panel (×) on the right or click the Adena extension icon.
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {!upgrading && checkoutError && (
+                      <div className="rounded-xl bg-rose-500/10 border border-rose-400/40 px-3 py-2.5 text-[11px] text-rose-200 flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <div className="font-semibold text-rose-100">{checkoutError}</div>
+                            <div className="text-[10.5px] text-rose-200/80">
+                              Tip: If Chrome&apos;s Adena Side Panel is open on the right, close it (×), make sure Adena is unlocked on Onyx-1, and click Upgrade again.
+                            </div>
+                          </div>
+                        </div>
+                        {onDismissError && (
+                          <button
+                            type="button"
+                            onClick={onDismissError}
+                            className="p-0.5 rounded text-rose-300 hover:text-white hover:bg-rose-500/20 cursor-pointer shrink-0"
+                            aria-label="Dismiss checkout error"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {selectedRelation === "downgrade" ? (
                       <>
                         <button
@@ -761,8 +805,9 @@ export default function PlanCreditsModal({
 
                         <button
                           type="button"
+                          disabled={upgrading}
                           onClick={() => onClaimFreeBoost(activePaid.id)}
-                          className="w-full py-1.5 px-3 rounded-lg bg-transparent hover:bg-slate-800/70 text-[11px] text-cyan-300 font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          className="w-full py-1.5 px-3 rounded-lg bg-transparent hover:bg-slate-800/70 text-[11px] text-cyan-300 font-medium flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
                         >
                           <Gift className="w-3.5 h-3.5 text-emerald-400" />
                           {selectedRelation === "current"

@@ -450,7 +450,9 @@ export async function syncOnChainPortfolio(
   // 1. Query all candidate RealmForge (+ legacy) Token & Audit Registries in parallel
   const regResults = await Promise.allSettled(
     candidates.map(async (realmPath) => {
-      const raw = await evaluateGnoExpression(realmPath, "GetRegistryJSON()");
+      const raw = await evaluateGnoExpression(realmPath, "GetRegistryJSON()", {
+        allowNotFound: true,
+      });
       return { realmPath, raw };
     })
   );

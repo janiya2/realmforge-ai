@@ -262,11 +262,12 @@ export async function POST(req: NextRequest) {
       action?: unknown;
       path?: unknown;
       expr?: unknown;
+      allowNotFound?: unknown;
     }>(req, MAX_RPC_POST_BYTES);
     if (!parsedReq.ok) {
       return NextResponse.json({ error: parsedReq.error }, { status: parsedReq.status });
     }
-    const { action, path, expr } = parsedReq.data;
+    const { action, path, expr, allowNotFound } = parsedReq.data;
     if (action !== "qeval" || typeof path !== "string" || typeof expr !== "string") {
       return NextResponse.json({ error: "Provide action='qeval', path, and expr strings" }, { status: 400 });
     }
@@ -284,6 +285,9 @@ export async function POST(req: NextRequest) {
     const payload = `${cleanPath}.${cleanExpr}`;
     const res = await abciQuery("vm/qeval", payload);
     if (res.error) {
+      if (allowNotFound === true) {
+        return NextResponse.json({ result: "", missing: true, error: res.error });
+      }
       return NextResponse.json({ error: res.error }, { status: 400 });
     }
     return NextResponse.json({ result: res.data });

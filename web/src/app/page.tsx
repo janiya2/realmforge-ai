@@ -39,7 +39,7 @@ import {
   isAdenaInstalled,
   parseUgnotFromCoins,
   sendUgnotTransfer,
-  signWalletChallengeWithAdena,
+  signWalletChallengeDetailed,
   tryGetSilentAdenaAccount,
 } from "@/lib/adena";
 import {
@@ -114,7 +114,7 @@ export default function RealmForgeIdePage() {
   const [logs, setLogs] = React.useState<TerminalEntry[]>([
     {
       id: "boot-1",
-      time: nowTime(),
+      time: "--:--:--",
       level: "info",
       message: "RealmForge AI Remix IDE initialized for Gno.land Onyx-1 Testnet (v0.9 · Independent Community Tool).",
     },
@@ -173,6 +173,8 @@ export default function RealmForgeIdePage() {
   const [showPlanModal, setShowPlanModal] = React.useState(false);
   const [planModalView, setPlanModalView] = React.useState<"plans" | "usage">("plans");
   const [upgradingPlan, setUpgradingPlan] = React.useState(false);
+  const [planModalError, setPlanModalError] = React.useState<string | null>(null);
+  const [planModalStep, setPlanModalStep] = React.useState<string | null>(null);
   const [upgradeReceipt, setUpgradeReceipt] = React.useState<PlanUpgradeReceipt | null>(null);
   const loadedWalletRef = React.useRef<string | null>(null);
   const creditStateRef = React.useRef({ remaining: DEFAULT_FREE_CREDITS, budget: DEFAULT_FREE_CREDITS });
@@ -180,6 +182,8 @@ export default function RealmForgeIdePage() {
 
   const openPlanModal = React.useCallback((view: "plans" | "usage" = "plans") => {
     setUpgradeReceipt(null);
+    setPlanModalError(null);
+    setPlanModalStep(null);
     setPlanModalView(view);
     setShowPlanModal(true);
   }, []);
@@ -229,6 +233,9 @@ export default function RealmForgeIdePage() {
 
   // Hydrate anonymous drafts from localStorage and fetch Onyx-1 status + live grc20factory
   React.useEffect(() => {
+    setLogs((prev) =>
+      prev.map((l) => (l.id === "boot-1" && l.time === "--:--:--" ? { ...l, time: nowTime() } : l))
+    );
     try {
       const saved = localStorage.getItem("realmforge_workspace_v2");
       if (saved) {
@@ -1067,20 +1074,38 @@ export default function RealmForgeIdePage() {
     coinsStr?: string;
     accountNumber?: unknown;
     sequence?: unknown;
-  }): Promise<boolean> => {
+  }): Promise<{ ok: boolean; error?: string }> => {
     try {
       const chRes = await fetch(`/api/auth/wallet?address=${encodeURIComponent(params.address)}`, {
         cache: "no-store",
       });
-      if (!chRes.ok) return false;
+      if (!chRes.ok) {
+        const chErr = await chRes.json().catch(() => ({}));
+        return {
+          ok: false,
+          error:
+            (chErr as { error?: string }).error ||
+            `Failed to issue wallet challenge (HTTP ${chRes.status}).`,
+        };
+      }
       const ch = (await chRes.json()) as { nonce?: string; message?: string };
-      if (!ch.nonce || !ch.message) return false;
-      const proof = await signWalletChallengeWithAdena(
+      if (!ch.nonce || !ch.message) {
+        return { ok: false, error: "Server returned an incomplete wallet challenge." };
+      }
+      const signResult = await signWalletChallengeDetailed(
         params.address,
         ch.message,
         parseUgnotFromCoins(params.coinsStr || "0ugnot")
       );
-      if (!proof) return false;
+      if (!signResult.proof) {
+        return {
+          ok: false,
+          error:
+            signResult.error ||
+            "Adena signature challenge was cancelled or did not open.",
+        };
+      }
+      const proof = signResult.proof;
       const authBody =
         proof.kind === "arbitrary"
           ? {
@@ -1106,11 +1131,20 @@ export default function RealmForgeIdePage() {
           "success",
           "Cryptographic wallet ownership session authenticated (secp256k1 + nonce)."
         );
-        return true;
+        return { ok: true };
       }
-      return false;
-    } catch {
-      return false;
+      const authErr = await authRes.json().catch(() => ({}));
+      return {
+        ok: false,
+        error:
+          (authErr as { error?: string }).error ||
+          `Wallet signature verification failed (HTTP ${authRes.status}).`,
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: getErrorMessage(err) || "Wallet authentication error.",
+      };
     }
   };
 
@@ -1126,12 +1160,15 @@ export default function RealmForgeIdePage() {
       const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
       appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
       await activateWalletSession(acc.address, localBal);
-      await authenticateWalletChallenge({
+      const authRes = await authenticateWalletChallenge({
         address: acc.address,
         coinsStr: acc.coins,
         accountNumber: acc.accountNumber,
         sequence: acc.sequence,
       });
+      if (!authRes.ok && authRes.error) {
+        appendLog("warn", `Wallet session challenge skipped: ${authRes.error}`);
+      }
     } catch (err: unknown) {
       appendLog("error", `Adena connect error: ${getErrorMessage(err)}`);
     } finally {
@@ -1433,9 +1470,11 @@ export default function RealmForgeIdePage() {
     }
   };
 
-  const requireWalletOrConnect = async (): Promise<string | null> => {
+  const requireWalletOrConnect = async (throwOnError = false): Promise<string | null> => {
     if (!isAdenaInstalled()) {
-      appendLog("warn", "Please install and unlock Adena Wallet first.");
+      const msg = "Adena Wallet extension is not installed or disabled in this browser.";
+      appendLog("warn", msg);
+      if (throwOnError) throw new Error(msg);
       return null;
     }
     if (walletAddress) {
@@ -1456,7 +1495,9 @@ export default function RealmForgeIdePage() {
       await activateWalletSession(acc.address, localBal);
       return acc.address;
     } catch (err: unknown) {
-      appendLog("error", `Wallet required: ${getErrorMessage(err)}`);
+      const msg = getErrorMessage(err);
+      appendLog("error", `Wallet required: ${msg}`);
+      if (throwOnError) throw new Error(msg);
       return null;
     }
   };
@@ -1478,10 +1519,16 @@ export default function RealmForgeIdePage() {
       setShowPlanModal(false);
       return;
     }
-    const addr = await requireWalletOrConnect();
-    if (!addr) return;
+    setPlanModalError(null);
+    setPlanModalStep("Step 1/3: Connecting & unlocking Adena Wallet...");
     setUpgradingPlan(true);
     try {
+      const addr = await requireWalletOrConnect(true);
+      if (!addr) {
+        throw new Error("Adena Wallet connection is required before checkout.");
+      }
+
+      setPlanModalStep("Checking authenticated wallet session & credit cap...");
       // Ensure cryptographic wallet auth session & check credit cap BEFORE sending funds
       const preStatusRes = await fetch("/api/credits/verify", {
         method: "POST",
@@ -1490,6 +1537,7 @@ export default function RealmForgeIdePage() {
       }).catch(() => null);
       let preStatus = preStatusRes ? await preStatusRes.json().catch(() => ({})) : {};
       if (!preStatus?.walletAuthenticated) {
+        setPlanModalStep("Step 2/3: Waiting for free Adena wallet signature (approve in Adena)...");
         const silent = await tryGetSilentAdenaAccount(1500);
         const authed = await authenticateWalletChallenge({
           address: addr,
@@ -1497,9 +1545,10 @@ export default function RealmForgeIdePage() {
           accountNumber: silent?.accountNumber,
           sequence: silent?.sequence,
         });
-        if (!authed) {
+        if (!authed.ok) {
           throw new Error(
-            "Cryptographic wallet authentication was cancelled. Approve the free Adena signature challenge before upgrading."
+            authed.error ||
+              "Cryptographic wallet authentication was cancelled. Approve the free Adena signature challenge before upgrading."
           );
         }
         const postAuthRes = await fetch("/api/credits/verify", {
@@ -1517,6 +1566,9 @@ export default function RealmForgeIdePage() {
         );
       }
 
+      setPlanModalStep(
+        `Step 3/3: Opening Adena Checkout (${meta.gnotCost} GNOT)... Click Confirm in Adena.`
+      );
       appendLog(
         "info",
         `Sending ${meta.gnotCost} GNOT to Owner Treasury (${REALMFORGE_TREASURY_ADDRESS.slice(0, 8)}…${REALMFORGE_TREASURY_ADDRESS.slice(-5)}) via Adena...`
@@ -1528,6 +1580,7 @@ export default function RealmForgeIdePage() {
         memo: `RealmForge AI ${meta.name} Pass (+${meta.credits} Credits)`,
       });
 
+      setPlanModalStep("Confirming Onyx-1 transaction & crediting your Wallet Vault...");
       let verifyOk = false;
       let verifyData: {
         verified?: boolean;
@@ -1576,6 +1629,7 @@ export default function RealmForgeIdePage() {
         txHash,
       });
       appendLog("tx", `${meta.name} Pass activated on Onyx-1! TxHash: ${txHash}`, txHash);
+      setPlanModalError(null);
       setUpgradeReceipt({
         tierId,
         tierName: meta.name,
@@ -1587,14 +1641,20 @@ export default function RealmForgeIdePage() {
       });
       setShowPlanModal(true);
     } catch (err: unknown) {
-      appendLog("error", `Plan upgrade failed: ${getErrorMessage(err)}`);
+      const msg = getErrorMessage(err);
+      setPlanModalError(msg);
+      appendLog("error", `Plan upgrade failed: ${msg}`);
     } finally {
+      setPlanModalStep(null);
       setUpgradingPlan(false);
     }
   };
 
   const handleClaimFreeBoost = async (tierId: PlanTierId) => {
     const meta = PLAN_TIERS[tierId];
+    setPlanModalError(null);
+    setPlanModalStep(`Activating free ${meta.name} Hackathon Pass...`);
+    setUpgradingPlan(true);
     try {
       const verifyRes = await fetch("/api/credits/verify", {
         method: "POST",
@@ -1603,38 +1663,43 @@ export default function RealmForgeIdePage() {
       });
       const verifyData = await verifyRes.json().catch(() => ({}));
       if (!verifyRes.ok || !verifyData.verified) {
-        appendLog(
-          "warn",
+        const msg =
           verifyData.error ||
-            "Hackathon Pass daily server quota reached. Switch to an Onyx-1 GNOT Boost!"
-        );
+          "Hackathon Pass daily server quota reached. Switch to an Onyx-1 GNOT Boost!";
+        setPlanModalError(msg);
+        appendLog("warn", msg);
         return;
       }
-    } catch (err: unknown) {
-      appendLog("warn", `Unable to claim Hackathon Pass: ${getErrorMessage(err)}`);
-      return;
-    }
 
-    setPlanTier(tierId);
-    recordCreditEvent("boost", `Hackathon Pass: ${meta.name}`, meta.credits, meta.credits);
-    if (walletAddress) {
-      recordActivity({
-        kind: "plan",
-        title: `Hackathon Pass: ${meta.name} (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
-        subtitle: "Instant Testnet Boost saved in Wallet Vault",
+      setPlanTier(tierId);
+      recordCreditEvent("boost", `Hackathon Pass: ${meta.name}`, meta.credits, meta.credits);
+      if (walletAddress) {
+        recordActivity({
+          kind: "plan",
+          title: `Hackathon Pass: ${meta.name} (+${(meta.credits / 1000).toFixed(0)}K Credits)`,
+          subtitle: "Instant Testnet Boost saved in Wallet Vault",
+        });
+      }
+      appendLog("success", `Activated ${meta.name} Pass (+${meta.credits.toLocaleString()} RealmAI Credits)!`);
+      setPlanModalError(null);
+      setUpgradeReceipt({
+        tierId,
+        tierName: meta.name,
+        creditsAdded: meta.credits,
+        newBalance: creditStateRef.current.remaining,
+        newBudget: creditStateRef.current.budget,
+        gnotPaid: 0,
+        isHackathonPass: true,
       });
+      setShowPlanModal(true);
+    } catch (err: unknown) {
+      const msg = `Unable to claim Hackathon Pass: ${getErrorMessage(err)}`;
+      setPlanModalError(msg);
+      appendLog("warn", msg);
+    } finally {
+      setPlanModalStep(null);
+      setUpgradingPlan(false);
     }
-    appendLog("success", `Activated ${meta.name} Pass (+${meta.credits.toLocaleString()} RealmAI Credits)!`);
-    setUpgradeReceipt({
-      tierId,
-      tierName: meta.name,
-      creditsAdded: meta.credits,
-      newBalance: creditStateRef.current.remaining,
-      newBudget: creditStateRef.current.budget,
-      gnotPaid: 0,
-      isHackathonPass: true,
-    });
-    setShowPlanModal(true);
   };
 
   const handleStampAuditOnChain = async (stampUgnot: number) => {
@@ -2468,18 +2533,26 @@ export default function RealmForgeIdePage() {
         creditBudget={creditBudget}
         creditHistory={creditHistory}
         upgrading={upgradingPlan}
+        checkoutError={planModalError}
+        checkoutStep={planModalStep}
         initialView={planModalView}
         upgradeReceipt={upgradeReceipt}
         onDismissReceipt={() => setUpgradeReceipt(null)}
+        onDismissError={() => setPlanModalError(null)}
         onClose={() => {
           setUpgradeReceipt(null);
+          setPlanModalError(null);
+          setPlanModalStep(null);
           setShowPlanModal(false);
         }}
         onOpenLogin={() => {
+          setPlanModalError(null);
+          setPlanModalStep(null);
           setShowPlanModal(false);
           setShowLoginModal(true);
         }}
         onSwitchTier={(targetTier) => {
+          setPlanModalError(null);
           if (targetTier === planTier) return;
           const prevName = PLAN_TIERS[planTier].name;
           const nextName = PLAN_TIERS[targetTier].name;
