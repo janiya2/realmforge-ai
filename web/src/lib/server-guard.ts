@@ -1581,13 +1581,31 @@ function extractFirstVarintField(buf: Uint8Array, targetField: number): number |
   return null;
 }
 
-/** Canonical ADR-036 `sign/MsgSignData` byte serializer matching Adena `SignArbitrary`. */
+/**
+ * Canonical `sign/MsgSignData` byte serializer matching Adena `SignArbitrary`:
+ * - Modern Adena (`std.SignDataPayload`): raw text `data` + `origin` + `purpose` (keys sorted).
+ * - Legacy ADR-036 fallback (no origin/purpose): base64 `data` + `signer`.
+ */
 export function buildAdenaArbitrarySignBytes(params: {
   chainId: string;
   signer: string;
   message: string;
+  origin?: string;
+  purpose?: string;
 }): Uint8Array {
-  const b64Data = Buffer.from(params.message, "utf8").toString("base64");
+  const value =
+    params.origin && params.purpose
+      ? {
+          data: params.message,
+          origin: params.origin,
+          purpose: params.purpose,
+          signer: params.signer,
+        }
+      : {
+          data: Buffer.from(params.message, "utf8").toString("base64"),
+          signer: params.signer,
+        };
+
   const docJson = JSON.stringify({
     account_number: "0",
     chain_id: params.chainId,
@@ -1596,10 +1614,7 @@ export function buildAdenaArbitrarySignBytes(params: {
     msgs: [
       {
         type: "sign/MsgSignData",
-        value: {
-          data: b64Data,
-          signer: params.signer,
-        },
+        value,
       },
     ],
     sequence: "0",

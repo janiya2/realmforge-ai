@@ -259,7 +259,22 @@ test("Issue #06 Crypto Auth & Impersonation Block: nonce challenges & paid walle
   // Single-use nonce replay MUST fail
   assert.equal(await consumeWalletNonceAtomic(challenge.nonce, owner.address), false);
 
-  // Verify Adena SignArbitrary (ADR-036 sign/MsgSignData) canonical byte serialization & ECDSA check
+  // Verify Adena SignArbitrary (modern std.SignDataPayload + legacy ADR-036) byte serialization & ECDSA check
+  const pinnedModernVector = Buffer.from(
+    buildAdenaArbitrarySignBytes({
+      chainId: "gnoland-1",
+      signer: "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5",
+      message: 'Sign in to <gno.land> & "Gnoland"\npath: C:\\gno\nnonce: 9UQVko4o',
+      origin: "https://gno.land",
+      purpose: "auth/SignIn",
+    })
+  ).toString("utf8");
+  assert.equal(
+    pinnedModernVector,
+    '{"account_number":"0","chain_id":"gnoland-1","fee":{"amount":[],"gas":"0"},"memo":"",' +
+      '"msgs":[{"type":"sign/MsgSignData","value":{"data":"Sign in to \\u003cgno.land\\u003e \\u0026 \\"Gnoland\\"\\npath: C:\\\\gno\\nnonce: 9UQVko4o",' +
+      '"origin":"https://gno.land","purpose":"auth/SignIn","signer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}}],"sequence":"0"}'
+  );
   const pinnedVector = Buffer.from(
     buildAdenaArbitrarySignBytes({
       chainId: "gnoland-1",
@@ -275,6 +290,8 @@ test("Issue #06 Crypto Auth & Impersonation Block: nonce challenges & paid walle
     chainId: "onyx-1",
     signer: owner.address,
     message: challenge.message,
+    origin: "https://realmforge-ai-two.vercel.app",
+    purpose: "auth/SignIn",
   });
   const arbSig64 = new Uint8Array(
     crypto.sign("sha256", arbSignBytes, { key: owner.privateKey, dsaEncoding: "ieee-p1363" })

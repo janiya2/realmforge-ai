@@ -138,7 +138,7 @@ export async function POST(req: NextRequest) {
     let sigVerified = false;
     const challengeMsg = `RealmForge Wallet Auth Nonce: ${nonce}`;
 
-    // Path 0: Adena SignArbitrary (ADR-036 sign/MsgSignData, Fee: None, zero GNOT required)
+    // Path 0: Adena SignArbitrary (modern std.SignDataPayload with origin+purpose, or legacy ADR-036, Fee: None)
     if (body.arbitraryProof) {
       const proof = body.arbitraryProof;
       const pubB64 = proof.signature?.pubKey?.value?.trim() || "";
@@ -147,9 +147,31 @@ export async function POST(req: NextRequest) {
       const msgs = proof.signed?.msgs;
       const msg0 = Array.isArray(msgs) && msgs.length === 1 ? msgs[0] : undefined;
       const msgSigner = (msg0?.value?.signer || "").trim();
-      const msgDataDecoded = msg0?.value?.data
-        ? Buffer.from(msg0.value.data, "base64").toString("utf8")
-        : "";
+      const rawDataField = typeof msg0?.value?.data === "string" ? msg0.value.data : "";
+      const msgOrigin = (msg0?.value?.origin || "").trim();
+      const msgPurpose = (msg0?.value?.purpose || "").trim();
+
+      const isModernAdena = msgOrigin.length > 0 && msgPurpose.length > 0;
+      let originBound = !isModernAdena;
+      if (isModernAdena) {
+        try {
+          const parsedOrigin = new URL(msgOrigin);
+          const reqOrigin = req.headers.get("origin")?.trim();
+          const reqHost =
+            req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+            req.headers.get("host")?.trim();
+          originBound =
+            (parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:") &&
+            (!reqOrigin || reqOrigin === msgOrigin) &&
+            (!reqHost || parsedOrigin.host === reqHost);
+        } catch {
+          originBound = false;
+        }
+      }
+
+      const dataMatches = isModernAdena
+        ? rawDataField === challengeMsg && msgPurpose === "auth/SignIn"
+        : rawDataField.length > 0 && Buffer.from(rawDataField, "base64").toString("utf8") === challengeMsg;
 
       if (
         pubB64 &&
@@ -157,7 +179,8 @@ export async function POST(req: NextRequest) {
         chainIdSigned.length > 0 &&
         msg0?.type === "sign/MsgSignData" &&
         msgSigner.toLowerCase() === address.toLowerCase() &&
-        msgDataDecoded === challengeMsg
+        originBound &&
+        dataMatches
       ) {
         const pubBytes = new Uint8Array(Buffer.from(pubB64, "base64"));
         const sigBytes = new Uint8Array(Buffer.from(sigB64, "base64"));
@@ -166,6 +189,7 @@ export async function POST(req: NextRequest) {
           chainId: chainIdSigned,
           signer: msgSigner,
           message: challengeMsg,
+          ...(isModernAdena ? { origin: msgOrigin, purpose: msgPurpose } : {}),
         });
         if (
           derived &&

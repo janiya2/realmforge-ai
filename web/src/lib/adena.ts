@@ -34,7 +34,12 @@ export interface AdenaSignArbitraryData {
     fee?: { amount?: unknown[]; gas?: string };
     msgs?: Array<{
       type?: string;
-      value?: { signer?: string; data?: string };
+      value?: {
+        signer?: string;
+        data?: string;
+        origin?: string;
+        purpose?: string;
+      };
     }>;
     memo?: string;
   };
@@ -51,6 +56,7 @@ export interface AdenaProvider {
   SignArbitrary?: (params: {
     signer: string;
     data: string;
+    purpose: string;
   }) => Promise<AdenaResponse<AdenaSignArbitraryData>>;
   SignTx?: (payload: {
     messages: Array<{ type: string; value: Record<string, unknown> }>;
@@ -338,10 +344,24 @@ export interface AdenaChallengeSignResult {
   rejected?: boolean;
 }
 
+export const ADENA_AUTH_SIGN_PURPOSE = "auth/SignIn";
+
+function isAdenaSignArbitraryUnsupported(type?: string, msg?: string): boolean {
+  const lowerType = (type || "").toLowerCase();
+  const lowerMsg = (msg || "").toLowerCase();
+  return (
+    lowerType.includes("unsupported") ||
+    lowerMsg.includes("unsupported") ||
+    lowerMsg.includes("not supported") ||
+    lowerMsg.includes("ledger") ||
+    lowerMsg.includes("multisig")
+  );
+}
+
 /**
  * Requests an off-chain cryptographic signature proving wallet ownership:
- * 1. Prefers Adena `SignArbitrary` (ADR-036 `sign/MsgSignData`, Fee: None, works even with 0 GNOT).
- * 2. Falls back to non-broadcast `SignTx` when SignArbitrary is unavailable OR fails non-interactively
+ * 1. Prefers Adena `SignArbitrary` (`sign/MsgSignData` with `purpose: "auth/SignIn"`, Fee: None, works even with 0 GNOT).
+ * 2. Falls back to non-broadcast `SignTx` ONLY when `SignArbitrary` is unavailable/unsupported
  *    and the account holds >= 0.1 GNOT so Adena's network-fee validator enables Approve.
  */
 export async function signWalletChallengeDetailed(
@@ -358,6 +378,7 @@ export async function signWalletChallengeDetailed(
   }
 
   let primaryError: string | undefined;
+  let shouldFallbackToSignTx = typeof adena.SignArbitrary !== "function";
 
   if (typeof adena.SignArbitrary === "function") {
     try {
@@ -365,6 +386,7 @@ export async function signWalletChallengeDetailed(
         adena.SignArbitrary({
           signer: address,
           data: challengeMessage,
+          purpose: ADENA_AUTH_SIGN_PURPOSE,
         }),
         45_000,
         "Adena signature prompt timed out — if Adena's Chrome Side Panel is open on the right, close it (×) and click Retry."
@@ -372,7 +394,8 @@ export async function signWalletChallengeDetailed(
       if (res?.status === "success" && res.data?.signature?.signature) {
         return { proof: { kind: "arbitrary", arbitraryProof: res.data } };
       }
-      const msg = res?.message || "Adena SignArbitrary did not complete.";
+      const nestedErr = (res?.data as { error?: string } | undefined)?.error;
+      const msg = nestedErr || res?.message || "Adena SignArbitrary did not complete.";
       if (isAdenaUserRejection(msg)) {
         return {
           proof: null,
@@ -381,6 +404,7 @@ export async function signWalletChallengeDetailed(
         };
       }
       primaryError = msg;
+      shouldFallbackToSignTx = isAdenaSignArbitraryUnsupported(res?.type, msg);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err || "Adena SignArbitrary failed");
       if (isAdenaUserRejection(msg)) {
@@ -391,11 +415,12 @@ export async function signWalletChallengeDetailed(
         };
       }
       primaryError = msg;
+      shouldFallbackToSignTx = isAdenaSignArbitraryUnsupported(undefined, msg);
     }
   }
 
-  // Fallback for Adena builds lacking SignArbitrary or failing ADR-036: requires >= 0.1 GNOT for Approve UI
-  if (typeof adena.SignTx !== "function" || balanceUgnot < 100_000) {
+  // Fallback ONLY for Adena/Ledger builds lacking SignArbitrary support: requires >= 0.1 GNOT
+  if (!shouldFallbackToSignTx || typeof adena.SignTx !== "function" || balanceUgnot < 100_000) {
     return {
       proof: null,
       error:
