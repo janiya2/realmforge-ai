@@ -3,7 +3,7 @@
 import React from "react";
 import TopBar, { type RailTab } from "@/components/TopBar";
 import ActivityRail from "@/components/ActivityRail";
-import LeftDrawer from "@/components/LeftDrawer";
+import LeftDrawer, { type LaunchedTokenNotice } from "@/components/LeftDrawer";
 import CodeEditorPane from "@/components/CodeEditorPane";
 import BottomTerminal, {
   type BottomSubTab,
@@ -165,6 +165,7 @@ export default function RealmForgeIdePage() {
   const [activities, setActivities] = React.useState<WalletActivityEntry[]>([]);
   const [portfolio, setPortfolio] = React.useState<OnChainPortfolio | null>(null);
   const [portfolioLoading, setPortfolioLoading] = React.useState(false);
+  const [lastLaunchedToken, setLastLaunchedToken] = React.useState<LaunchedTokenNotice | null>(null);
   const [planTier, setPlanTier] = React.useState<PlanTierId>("free");
   const [aiCredits, setAiCredits] = React.useState<number>(DEFAULT_FREE_CREDITS);
   const [creditBudget, setCreditBudget] = React.useState<number>(DEFAULT_FREE_CREDITS);
@@ -902,6 +903,52 @@ export default function RealmForgeIdePage() {
     setCreditBudget(nextBudget);
     setCreditHistory(Array.isArray(v.creditHistory) ? v.creditHistory : []);
   }, []);
+
+  const upsertPortfolioTokenSnapshot = React.useCallback(
+    (entry: {
+      addr: string;
+      name: string;
+      symbol: string;
+      decimals: number;
+      supplyRaw: string;
+      faucetRaw: string;
+      balanceRaw: string;
+      sourceRealm: string;
+    }) => {
+      setPortfolio((prev) => {
+        const base: OnChainPortfolio = prev || {
+          tokens: [],
+          audits: [],
+          discoveredRegistryPaths: [],
+          syncedAt: Date.now(),
+        };
+        const cleanSym = entry.symbol.toUpperCase();
+        const filtered = base.tokens.filter(
+          (t) => !(t.symbol.toUpperCase() === cleanSym && t.sourceRealm === entry.sourceRealm)
+        );
+        return {
+          ...base,
+          syncedAt: Date.now(),
+          tokens: [
+            {
+              name: entry.name,
+              symbol: cleanSym,
+              decimals: entry.decimals,
+              supplyRaw: entry.supplyRaw,
+              faucetRaw: entry.faucetRaw,
+              faucetHits: 0,
+              creator: entry.addr,
+              sourceRealm: entry.sourceRealm,
+              createdAt: Math.floor(Date.now() / 1000),
+              balanceRaw: entry.balanceRaw,
+            },
+            ...filtered,
+          ],
+        };
+      });
+    },
+    []
+  );
 
   // Wallet handlers
   const handleRefreshWallet = React.useCallback(
@@ -1880,6 +1927,27 @@ export default function RealmForgeIdePage() {
           `GRC20 Token $${cleanSym} launched live on ${targetReg} (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
           txHash
         );
+        upsertPortfolioTokenSnapshot({
+          addr,
+          name: opts.name,
+          symbol: cleanSym,
+          decimals: opts.decimals,
+          supplyRaw: String(opts.supply),
+          faucetRaw: String(opts.faucet),
+          balanceRaw: String(opts.supply),
+          sourceRealm: targetReg,
+        });
+        setLastLaunchedToken({
+          symbol: cleanSym,
+          name: opts.name,
+          decimals: opts.decimals,
+          supplyRaw: String(opts.supply),
+          faucetRaw: String(opts.faucet),
+          target: "realmforge",
+          realmPath: targetReg,
+          txHash,
+          timestamp: Date.now(),
+        });
         const md = await fetchGnoRender(targetReg);
         setRegistryRenderText(md);
         setRenderedTitle(targetReg);
@@ -1896,6 +1964,10 @@ export default function RealmForgeIdePage() {
           },
           [targetReg]
         );
+        setTimeout(() => {
+          void fetchGnoRender(targetReg).then(setRegistryRenderText).catch(() => {});
+          void refreshPortfolio(addr, [targetReg]);
+        }, 3000);
       } catch (err: unknown) {
         appendLog("error", `RealmForge token launch failed: ${getErrorMessage(err)}`);
       } finally {
@@ -1949,6 +2021,27 @@ export default function RealmForgeIdePage() {
         `Custom GRC20 Token $${cleanSym} launched live on Onyx-1 (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
         txHash
       );
+      upsertPortfolioTokenSnapshot({
+        addr,
+        name: opts.name,
+        symbol: cleanSym,
+        decimals: opts.decimals,
+        supplyRaw: String(opts.supply),
+        faucetRaw: String(opts.faucet),
+        balanceRaw: String(opts.supply),
+        sourceRealm: DEFAULT_FACTORY_REALM,
+      });
+      setLastLaunchedToken({
+        symbol: cleanSym,
+        name: opts.name,
+        decimals: opts.decimals,
+        supplyRaw: String(opts.supply),
+        faucetRaw: String(opts.faucet),
+        target: "grc20factory",
+        realmPath: DEFAULT_FACTORY_REALM,
+        txHash,
+        timestamp: Date.now(),
+      });
       const md = await fetchGnoRender(DEFAULT_FACTORY_REALM);
       setFactoryRenderText(md);
       setRenderedTitle(DEFAULT_FACTORY_REALM);
@@ -1961,6 +2054,10 @@ export default function RealmForgeIdePage() {
         symbol: cleanSym,
         txHash,
       });
+      setTimeout(() => {
+        void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
+        void refreshPortfolio(addr);
+      }, 3000);
     } catch (err: unknown) {
       appendLog("error", `Token launch failed: ${getErrorMessage(err)}`);
     } finally {
@@ -2045,6 +2142,27 @@ export default function RealmForgeIdePage() {
         `Standalone Token Realm deployed at ${pkgPath} (-${AI_CREDIT_COSTS.token_launch} credits)! TxHash: ${txHash}`,
         txHash
       );
+      upsertPortfolioTokenSnapshot({
+        addr,
+        name: opts.name,
+        symbol: cleanSym,
+        decimals: opts.decimals,
+        supplyRaw: String(opts.supply),
+        faucetRaw: String(opts.faucet),
+        balanceRaw: String(opts.supply),
+        sourceRealm: pkgPath,
+      });
+      setLastLaunchedToken({
+        symbol: cleanSym,
+        name: opts.name,
+        decimals: opts.decimals,
+        supplyRaw: String(opts.supply),
+        faucetRaw: String(opts.faucet),
+        target: "standalone",
+        realmPath: pkgPath,
+        txHash,
+        timestamp: Date.now(),
+      });
       setInspectPath(pkgPath);
       await finalizeWalletTx(
         addr,
@@ -2109,6 +2227,10 @@ export default function RealmForgeIdePage() {
           },
           [targetReg]
         );
+        setTimeout(() => {
+          void fetchGnoRender(targetReg).then(setRegistryRenderText).catch(() => {});
+          void refreshPortfolio(addr, [targetReg]);
+        }, 3000);
       } catch (err: unknown) {
         appendLog("error", `RealmForge faucet claim failed: ${getErrorMessage(err)}`);
       } finally {
@@ -2137,6 +2259,10 @@ export default function RealmForgeIdePage() {
         symbol: cleanSym,
         txHash,
       });
+      setTimeout(() => {
+        void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
+        void refreshPortfolio(addr);
+      }, 3000);
     } catch (err: unknown) {
       appendLog("error", `Faucet claim failed: ${getErrorMessage(err)}`);
     } finally {
@@ -2631,6 +2757,7 @@ export default function RealmForgeIdePage() {
           onSelectTab={handleSelectTab}
           onToggleAi={() => setShowRight((p) => !p)}
           showRight={showRight}
+          vaultBadgeCount={portfolio?.tokens.length || 0}
         />
 
         {showLeft && (
@@ -2659,6 +2786,11 @@ export default function RealmForgeIdePage() {
               onClaimFactoryFaucet={handleClaimFactoryFaucet}
               factoryRenderText={factoryRenderText}
               registryRenderText={registryRenderText}
+              lastLaunchedToken={lastLaunchedToken}
+              onOpenVault={() => {
+                setActiveTab("history");
+                setShowLeft(true);
+              }}
               onRefreshFactory={() => {
                 void fetchGnoRender(DEFAULT_FACTORY_REALM).then(setFactoryRenderText).catch(() => {});
                 void fetchGnoRender(registryRealm || DEFAULT_REGISTRY_REALM)

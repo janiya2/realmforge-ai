@@ -22,6 +22,7 @@ import {
   Unlock,
   RotateCcw,
   Gauge,
+  Wallet,
 } from "lucide-react";
 import FileExplorerTree from "./FileExplorerTree";
 import MarkdownRenderer from "./MarkdownRenderer";
@@ -39,6 +40,7 @@ import {
 } from "@/lib/gno-analyzer";
 import {
   AI_CREDIT_COSTS,
+  formatTokenUnits,
   type AiChatSession,
   type OnChainPortfolio,
   type PlanTierId,
@@ -76,6 +78,18 @@ function parseRealmForgeSymbols(md: string): string[] {
     if (m[1]) seen.add(m[1].toUpperCase());
   }
   return Array.from(seen);
+}
+
+export interface LaunchedTokenNotice {
+  symbol: string;
+  name: string;
+  decimals: number;
+  supplyRaw: string;
+  faucetRaw: string;
+  target: "realmforge" | "grc20factory" | "standalone";
+  realmPath: string;
+  txHash: string;
+  timestamp: number;
 }
 
 interface LeftDrawerProps {
@@ -116,6 +130,8 @@ interface LeftDrawerProps {
   factoryRenderText: string;
   registryRenderText?: string;
   onRefreshFactory: () => void;
+  lastLaunchedToken?: LaunchedTokenNotice | null;
+  onOpenVault?: () => void;
 
   // Chain Explorer
   inspectPath: string;
@@ -198,6 +214,8 @@ export default function LeftDrawer({
   factoryRenderText,
   registryRenderText = "",
   onRefreshFactory,
+  lastLaunchedToken,
+  onOpenVault,
   inspectPath,
   onChangeInspectPath,
   inspectLoading,
@@ -254,6 +272,17 @@ export default function LeftDrawer({
   const [tSupply, setTSupply] = React.useState(1000000);
   const [tFaucet, setTFaucet] = React.useState(500);
   const [claimSym, setClaimSym] = React.useState("RFRG");
+
+  React.useEffect(() => {
+    if (!lastLaunchedToken?.symbol) return;
+    setClaimSym(lastLaunchedToken.symbol);
+    if (
+      lastLaunchedToken.target === "realmforge" ||
+      lastLaunchedToken.target === "grc20factory"
+    ) {
+      setFactoryTarget(lastLaunchedToken.target);
+    }
+  }, [lastLaunchedToken]);
 
   const factorySymbols = React.useMemo(
     () => parseFactorySymbols(factoryRenderText),
@@ -572,6 +601,48 @@ export default function LeftDrawer({
                 )}
                 Generate .gno &amp; Deploy Standalone (-{AI_CREDIT_COSTS.token_launch} cr)
               </button>
+
+              {lastLaunchedToken && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/40 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-[11px] font-bold text-emerald-200">
+                          {lastLaunchedToken.name} (${lastLaunchedToken.symbol}) Minted!
+                        </div>
+                        <div className="text-[10.5px] font-mono text-white">
+                          Wallet Balance: {formatTokenUnits(lastLaunchedToken.supplyRaw, lastLaunchedToken.decimals)}{" "}
+                          {lastLaunchedToken.symbol}
+                        </div>
+                      </div>
+                    </div>
+                    <a
+                      href={`https://gnoscan.io/transactions/${lastLaunchedToken.txHash}?chainId=onyx-1`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[10px] text-cyan-300 hover:underline flex items-center gap-0.5 shrink-0"
+                    >
+                      GnoScan <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                  <div className="text-[10px] text-emerald-200/85 leading-snug">
+                    {lastLaunchedToken.target === "standalone"
+                      ? "Standalone GRC20 realm deployed & initial supply minted to your wallet."
+                      : `Faucet Claim below auto-selected $${lastLaunchedToken.symbol}. To see new tokens inside Adena, switch/refresh Onyx and check Manage Tokens — or view instant balance in Wallet Vault:`}
+                  </div>
+                  {onOpenVault && (
+                    <button
+                      type="button"
+                      onClick={onOpenVault}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 border border-violet-400/45 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Wallet className="w-3.5 h-3.5 text-violet-300" />
+                      Open Wallet Vault (${lastLaunchedToken.symbol} Live) →
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Live Factory Tokens + Faucet Claim */}

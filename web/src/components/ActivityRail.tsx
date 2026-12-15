@@ -10,6 +10,7 @@ interface ActivityRailProps {
   onSelectTab: (tab: RailTab) => void;
   onToggleAi: () => void;
   showRight: boolean;
+  vaultBadgeCount?: number;
 }
 
 const ITEMS: { id: RailTab; label: string; icon: React.ComponentType<{ className?: string }>; accent: string }[] = [
@@ -28,6 +29,7 @@ export default function ActivityRail({
   onSelectTab,
   onToggleAi,
   showRight,
+  vaultBadgeCount = 0,
 }: ActivityRailProps) {
   return (
     <aside className="w-14 bg-[#111622] border-r border-slate-800/90 flex flex-col items-center justify-between py-3 shrink-0 select-none">
@@ -49,6 +51,14 @@ export default function ActivityRail({
             >
               {isActive && (
                 <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-gradient-to-b from-cyan-400 to-indigo-400" />
+              )}
+              {item.id === "history" && vaultBadgeCount > 0 && (
+                <span
+                  title={`${vaultBadgeCount} live on-chain token(s) in Wallet Vault`}
+                  className="absolute top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-violet-500 text-white text-[9px] font-bold flex items-center justify-center shadow"
+                >
+                  {vaultBadgeCount > 99 ? "99+" : vaultBadgeCount}
+                </span>
               )}
               <Icon className={`w-4 h-4 ${isActive ? item.accent : ""}`} />
               <span className="text-[9.5px] font-medium tracking-tight">{item.label}</span>
