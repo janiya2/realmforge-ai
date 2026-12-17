@@ -1,14 +1,15 @@
 # RealmForge AI
 
-**An independent Remix-Style Web3 IDE, No-Code GRC20 Token Studio, Live Chain Explorer, Security Auditor & On-Chain Audit Registry built for the Gno.land ecosystem (`onyx-1`, GnoVM `v0.9`).**
+**An independent Remix-Style Web3 IDE, No-Code GRC20 Token Studio, Live Chain Explorer, Security Auditor & On-Chain Audit Registry built for the Gno.land ecosystem (`gnoland-1` Mainnet & `onyx-1` Testnet, GnoVM `v0.9`).**
 
 > **Notice:** *RealmForge AI is an independent open-source community developer tool built for the Gnome Tavern Hackathon. It is not affiliated with, endorsed by, or an official product of Gno.land.*
 
-[![Live App](https://img.shields.io/badge/Live%20IDE-Vercel%20Onyx--1-00d4ff?logo=vercel)](https://realmforge-ai-two.vercel.app)
+[![Live App](https://img.shields.io/badge/Live%20IDE-Vercel%20Dual--Network-00d4ff?logo=vercel)](https://realmforge-ai-two.vercel.app)
+[![Mainnet Live](https://img.shields.io/badge/Mainnet-gnoland--1%20LIVE-10b981)](https://gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge)
 [![Demo Video](https://img.shields.io/badge/Demo%20Video-YouTube%203:58-red?logo=youtube)](https://youtu.be/Su8IjuQh_8g)
 [![CI (GnoVM + Web Security)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/janiya2/realmforge-ai/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15.5.29-black?logo=next.js)](https://nextjs.org/)
-[![Target Network](https://img.shields.io/badge/Network-onyx--1%20(v0.9)-00d4ff)](https://onyx.testnets.gno.land/)
+[![Target Network](https://img.shields.io/badge/Networks-gnoland--1%20%7C%20onyx--1-00d4ff)](https://gno.land/)
 [![Auth](https://img.shields.io/badge/Auth-Pure%20Adena%20Web3-10b981)](https://adena.app/)
 [![Database](https://img.shields.io/badge/Storage-Upstash%20Redis%20Atomic%20%2B%20On--Chain-6366f1)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -25,7 +26,7 @@ RealmForge AI merges the familiar multi-pane developer ergonomics of **Remix IDE
 - [Credit & Plan Economics (Testnet Native)](#credit--plan-economics-testnet-native)
 - [Project Structure](#project-structure)
 - [Local Setup & Verification](#local-setup--verification)
-- [Live On-Chain Deployments (`onyx-1`)](#live-on-chain-deployments-onyx-1)
+- [Live On-Chain Deployments (`gnoland-1` Mainnet & `onyx-1` Testnet)](#live-on-chain-deployments-gnoland-1-mainnet--onyx-1-testnet)
 - [License](#license)
 
 ---
@@ -44,15 +45,15 @@ Building smart contracts on Gno.land often requires juggling CLI flags, manual `
 
 ```mermaid
 flowchart LR
-    User["Developer Browser (Adena Wallet + Guest Vault)"] --> UI["RealmForge IDE (Next.js 15 + Monaco + Resizable Panes)"]
-    UI -->|Sign Tx /bank.MsgSend, vm.m_addpkg, vm.m_call| Adena["Adena Wallet Extension (onyx-1)"]
-    UI -->|ABCI / RPC Read Proxy| GnoProxy["/api/gno (Server Proxy)"]
+    User["Developer Browser (Adena Wallet + Guest Vault)"] --> UI["RealmForge IDE (Next.js 15 + Monaco + Dual-Network TopBar)"]
+    UI -->|Sign Tx /bank.MsgSend, vm.m_addpkg, vm.m_call| Adena["Adena Wallet Extension (gnoland-1 / onyx-1)"]
+    UI -->|SSRF-Allowlisted ABCI / RPC Read Proxy| GnoProxy["/api/gno (Server Proxy)"]
     UI -->|Gno v0.9 Codegen, Audit & Testgen| AIProxy["/api/ai (Gemini 2.5 Flash)"]
-    Adena -->|Settles Passes & Deploys| Onyx["Onyx-1 Testnet (GnoVM v0.9)"]
-    Adena -->|GNOT Testnet Pass Boost| Treasury["Owner Treasury Wallet"]
-    GnoProxy -->|status, balance, qfile, qfuncs, qrender, qeval| Onyx
-    Onyx --> CoreRealm["realms/realmforge/realmforge.gno"]
-    Onyx --> Factory["gno.land/r/demo/defi/grc20factory"]
+    Adena -->|Settles Passes, Tokens & Realm Deploys| Chain["Gno.land Mainnet (gnoland-1) & Onyx-1 Testnet"]
+    Adena -->|Onyx-1 Testnet Pass Boost| Treasury["Owner Treasury Wallet"]
+    GnoProxy -->|status, balance, qfile, qfuncs, qrender, qeval| Chain
+    Chain --> CoreRealm["realms/realmforge/realmforge.gno"]
+    Chain --> Factory["gno.land/r/demo/defi/grc20factory"]
 ```
 
 ---
@@ -62,7 +63,8 @@ flowchart LR
 ### 1. Resizable Remix-Style Developer IDE (`web/src/components/`)
 - **VS Code-Grade Draggable Layout**: Resize Left Sidebar width (`240px–540px`), Right RealmAI Assistant width (`260px–640px`), and Bottom Terminal height (`105px–500px`) seamlessly with Monaco `automaticLayout` sync, live dimension pills, double-click reset, and `localStorage` persistence (`realmforge_layout_v1`).
 - **Nested File Explorer & Multi-Tab Monaco Editor**: Create custom `.gno` / `.toml` / `.md` files and nested folders, edit with Go syntax highlighting, and trigger 1-click quick actions (`Edit Contract`, `Explain Contract`, `Security Audit`, `Generate _test.gno`, `Token Wizard`, `Deploy to Onyx-1`).
-- **Web3 Branded Preloader & Bottom Status Bar**: Custom RealmForge branding (`realmforge-logo.png` / favicon) with live Onyx-1 block telemetry and terminal logs (`Terminal & Tx Logs` + `Live Chain State vm/qrender`).
+- **Dual-Network (`gnoland-1` Mainnet <-> `onyx-1` Testnet) Switcher**: Toggle live between Gno.land Mainnet and Onyx-1 Testnet from the TopBar pill (auto-syncing Adena network, live block telemetry, Gnoweb/GnoScan links, and per-network Vault/Registry targets; Testnet Pass Boost payments are safety-blocked on Mainnet).
+- **Web3 Branded Preloader & Bottom Status Bar**: Custom RealmForge branding (`realmforge-logo.png` / favicon) with live chain block telemetry and terminal logs (`Terminal & Tx Logs`, `Live Chain State vm/qrender`, and `Deployment Intel & Audit Timeline`).
 
 ### 2. No-Code GRC20 Token Studio & Live Testnet Faucet
 - **1-Click Factory Launch (`grc20factory.New`)**: Configure Token Name, Symbol, Decimals, Initial Supply, and Faucet Drip with automatic pre-flight duplicate symbol validation against live on-chain tokens (`$GBLD`, `$GSAI`, `$INNOX`, `$INNOXNEW`, etc.).
@@ -204,21 +206,37 @@ npm run build
 npm run dev
 ```
 
-Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx` (`onyx-1`)**, and click **Connect Adena** (or **Continue Exploring in Guest Mode**).
+Open `http://localhost:3000`, switch your **Adena Wallet** extension to **`Onyx` (`onyx-1`)** or **`Mainnet` (`gnoland-1`)**, and click **Connect Adena** (or **Continue Free in Guest Mode**).
 
 ---
 
-## Live On-Chain Deployments (`onyx-1`)
+## Live On-Chain Deployments (`gnoland-1` Mainnet & `onyx-1` Testnet)
 
-- **Live Hosted Web IDE (Vercel Production + Upstash Redis):**
+- **Live Hosted Web IDE (Vercel Pro + Upstash Redis):**
   - App URL: https://realmforge-ai-two.vercel.app
 - **Full Demo Video Walkthrough (3:58 HD):**
   - YouTube: https://youtu.be/Su8IjuQh_8g
-- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9 — Live & Active):**
+
+### Gno.land Mainnet (`gnoland-1` — Live & GPAS Passed)
+- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9):**
+  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge`
+  - Gnoweb Live View: https://gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge
+  - Deploy Tx (`Block #2344728`): [`13A33FC7...3CBE904`](https://gnoscan.io/transactions/details?chainId=gnoland-1&txhash=13a33fc79c4e174c59bc189c35ad185718a501674e7eda62a063afd3f3cbe904)
+  - Verified Live Mainnet Activity:
+    - Launched GRC20 Token **`$RFRG`** (`RealmForge Coin`, Tx [`2E04BC04...DA1DDC2`](https://gnoscan.io/transactions/details?chainId=gnoland-1&txhash=2e04bc04b0a327fd1ad8576e9a640246dec1e26a80a861dd6ed49f049da1ddc2))
+    - Live Faucet Claim (`1` claim, Tx [`FFEE1CED...12A2D6F`](https://gnoscan.io/transactions/details?chainId=gnoland-1&txhash=ffee1ced5c6114cb1606dc2e70eb4498953f5e05aa7a6cc4f00d7eae412a2d6f))
+    - Immutable Audit Attestation (`Rev 1 · 100/100 · SELF_ATTESTED_PASS · WALLET_SELF_ATTESTED`, Tx [`D044C81C...7BBA8B9`](https://gnoscan.io/transactions/details?chainId=gnoland-1&txhash=d044c81ce131e932a687fd3412eaf25c261e0c77eecbe72e70a4c502d7bba8b9))
+- **Milestone Escrow Contract (`milestone_escrow.gno` v0.9 — Deployed via RealmForge IDE):**
+  - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/milestone_escrow`
+  - Gnoweb Live View: https://gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/milestone_escrow
+  - Deploy Tx (`Block #2344739`): [`E62D3EB5...A3F9560`](https://gnoscan.io/transactions/details?chainId=gnoland-1&txhash=e62d3eb53570f4b491443d6ba2b54028ac80f4bf3d7a488e970b6fac1a3f9560)
+
+### Onyx-1 Testnet (`onyx-1` — Live & Active)
+- **Core RealmForge Token Factory & Audit Registry (`realmforge.gno` v0.9):**
   - Realm Path: `gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v446`
   - Gnoweb Live View: https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v446
   - On-Chain State: Launched Token `$RFRG` (`RealmForge Coin`) + Append-Only Audit Attestations (`SELF_ATTESTED_PASS · AI_REPORT_LINKED`)
-  - Query Scope Note: Audit history scales via bounded pagination (`GetAuditHistoryPage`), whereas `GetRegistryJSON` returns full token metadata suited for current testnet registry size.
+  - Query Scope Note: Audit history scales via bounded pagination (`GetAuditHistoryPage`), whereas `GetRegistryJSON` returns full token metadata suited for current registry size.
 - **Historical Early Testnet Deployments (backward-compatible in Wallet Vault):**
   - Prior Core Registry (`_v803`) Deploy TxHash: [`775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=775a6fd5e4c5c1190b41fe5f719d806819b4e090610b1f3dadf7c425b239daff) (https://onyx.testnets.gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803)
   - Core Registry v1 Tx: [`7B0F915A525801582412948CAA41EF1B1EE27E72DB7C0C55204436CEB9F35DBB`](https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=7b0f915a525801582412948caa41ef1b1ee27e72db7c0c55204436ceb9f35dbb) (Block `#1555865`)

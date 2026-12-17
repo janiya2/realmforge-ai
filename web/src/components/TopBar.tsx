@@ -111,7 +111,10 @@ export default function TopBar({
   };
 
   return (
-    <header className="h-12 bg-[#0E131F]/95 backdrop-blur-md border-b border-slate-800/90 shadow-[0_1px_0_rgba(34,211,238,0.08)] px-3 flex items-center justify-between gap-3 shrink-0 select-none">
+    <header
+      data-chain={chainNetwork}
+      className="h-12 bg-[#0E131F]/95 backdrop-blur-md border-b border-slate-800/90 shadow-[0_1px_0_rgba(34,211,238,0.08)] px-3 flex items-center justify-between gap-3 shrink-0 select-none"
+    >
       {/* Brand + Live Onyx Telemetry Pill */}
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2.5">
@@ -165,7 +168,7 @@ export default function TopBar({
                     }`}
                   />
                 )}
-                <span>{net === "gnoland-1" ? "gnoland-1" : chainNetwork || "onyx-1"}</span>
+                <span>{net}</span>
               </button>
             );
           })}
