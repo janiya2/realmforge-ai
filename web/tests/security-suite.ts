@@ -31,11 +31,13 @@ import {
   grantVerifiedCreditsInLedger,
   hasDedicatedHmacSecret,
   isAiCircuitBreakerTripped,
+  isValidGnoNetworkParam,
   issueWalletNonceChallenge,
   pubkeyToGnoAddress,
   readBoundedJson,
   readWalletAuthCookie,
   reserveAuthorizedQuotaSpend,
+  resolveAllowedGnoRpc,
   resolveAuthenticatedLedgerKey,
   signAuditReportProvenance,
   signWalletAuthCookie,
@@ -870,4 +872,25 @@ test("Global AI & Hackathon Circuit Breaker: platform-wide daily caps and emerge
   const hackExhausted = await checkAndConsumeGlobalHackathonBudget(hackEnv, testDay);
   assert.equal(hackExhausted.ok, false);
   assert.equal(hackExhausted.reason, "daily_budget_exhausted");
+});
+
+test("Dual-Network RPC Allowlist: permits onyx-1 & gnoland-1 only and blocks SSRF parameters", () => {
+  assert.equal(isValidGnoNetworkParam(undefined), true);
+  assert.equal(isValidGnoNetworkParam(""), true);
+  assert.equal(isValidGnoNetworkParam("onyx-1"), true);
+  assert.equal(isValidGnoNetworkParam("gnoland-1"), true);
+  assert.equal(isValidGnoNetworkParam("https://evil.attacker.invalid"), false);
+  assert.equal(isValidGnoNetworkParam("http://169.254.169.254/latest/meta-data"), false);
+  assert.equal(isValidGnoNetworkParam("local-dev"), false);
+
+  const onyxCfg = resolveAllowedGnoRpc("onyx-1");
+  assert.equal(onyxCfg.network, "onyx-1");
+  assert.match(onyxCfg.rpcUrl, /^https:\/\//);
+
+  const mainnetCfg = resolveAllowedGnoRpc("gnoland-1");
+  assert.equal(mainnetCfg.network, "gnoland-1");
+  assert.equal(mainnetCfg.rpcUrl, "https://rpc.gno.land");
+
+  const fallbackCfg = resolveAllowedGnoRpc("https://evil.example");
+  assert.equal(fallbackCfg.network, "onyx-1");
 });

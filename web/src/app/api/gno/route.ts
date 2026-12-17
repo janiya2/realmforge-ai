@@ -2,16 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   checkAuthorizedRateLimit,
   decodeTxMessagesSummary,
+  isValidGnoNetworkParam,
   readBoundedJson,
+  resolveAllowedGnoRpc,
 } from "@/lib/server-guard";
 
 const MAX_RPC_POST_BYTES = 8 * 1024;
 const MAX_EXPR_LEN = 512;
 const GNO_PATH_RE = /^gno\.land\/[rp]\/[a-zA-Z0-9_./:-]{1,220}$/;
-
-const RPC_URL = (
-  process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land"
-).replace(/\/$/, "");
 
 function decodeBase64(b64?: string | null): string {
   if (!b64) return "";
@@ -22,8 +20,12 @@ function encodeHexData(str: string): string {
   return "0x" + Buffer.from(str, "utf-8").toString("hex");
 }
 
-async function abciQuery(abciPath: string, dataStr: string): Promise<{ data: string; error: string | null }> {
-  const url = `${RPC_URL}/abci_query?path=${encodeURIComponent(`"${abciPath}"`)}&data=${encodeHexData(dataStr)}`;
+async function abciQuery(
+  rpcUrl: string,
+  abciPath: string,
+  dataStr: string
+): Promise<{ data: string; error: string | null }> {
+  const url = `${rpcUrl}/abci_query?path=${encodeURIComponent(`"${abciPath}"`)}&data=${encodeHexData(dataStr)}`;
   const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
   if (!res.ok) {
     throw new Error(`RPC HTTP ${res.status}`);
@@ -48,6 +50,14 @@ async function abciQuery(abciPath: string, dataStr: string): Promise<{ data: str
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const action = searchParams.get("action") || "status";
+  const rawNetwork = searchParams.get("network");
+  if (!isValidGnoNetworkParam(rawNetwork)) {
+    return NextResponse.json(
+      { error: "Unsupported Gno network (allowed: onyx-1, gnoland-1)." },
+      { status: 400 }
+    );
+  }
+  const { network, rpcUrl, label } = resolveAllowedGnoRpc(rawNetwork);
 
   try {
     const rate = await checkAuthorizedRateLimit(req, "gno-rpc", 60, 900);
@@ -58,15 +68,15 @@ export async function GET(req: NextRequest) {
       );
     }
     if (action === "status") {
-      const res = await fetch(`${RPC_URL}/status`, {
+      const res = await fetch(`${rpcUrl}/status`, {
         cache: "no-store",
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) throw new Error(`Status HTTP ${res.status}`);
       const json = await res.json();
       return NextResponse.json({
-        network: json?.result?.node_info?.network || "onyx-1",
-        moniker: json?.result?.node_info?.moniker || "onyx-rpc",
+        network: json?.result?.node_info?.network || network,
+        moniker: json?.result?.node_info?.moniker || `${network}-rpc`,
         latestBlockHeight: json?.result?.sync_info?.latest_block_height || "0",
       });
     }
@@ -76,7 +86,7 @@ export async function GET(req: NextRequest) {
       if (!/^g1[a-z0-9]{20,}$/i.test(address)) {
         return NextResponse.json({ error: "Invalid Gno address format" }, { status: 400 });
       }
-      const { data, error } = await abciQuery(`bank/balances/${address}`, "");
+      const { data, error } = await abciQuery(rpcUrl, `bank/balances/${address}`, "");
       if (error) {
         return NextResponse.json({ ugnot: 0, gnotFormatted: "0.00", raw: error });
       }
@@ -94,7 +104,7 @@ export async function GET(req: NextRequest) {
       if (!filePath.startsWith("gno.land/")) {
         return NextResponse.json({ error: "Path must start with gno.land/" }, { status: 400 });
       }
-      const res = await abciQuery("vm/qfile", filePath);
+      const res = await abciQuery(rpcUrl, "vm/qfile", filePath);
       if (res.error) {
         return NextResponse.json({ error: res.error, content: "" }, { status: 404 });
       }
@@ -107,7 +117,7 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: "Path must start with gno.land/" }, { status: 400 });
       }
       const normalized = renderPath.includes(":") ? renderPath : `${renderPath}:`;
-      const res = await abciQuery("vm/qrender", normalized);
+      const res = await abciQuery(rpcUrl, "vm/qrender", normalized);
       return NextResponse.json({ rendered: res.data, error: res.error });
     }
 
@@ -119,14 +129,14 @@ export async function GET(req: NextRequest) {
       }
 
       const [fileListRes, funcsRes, renderRes] = await Promise.all([
-        abciQuery("vm/qfile", pkgPath),
-        abciQuery("vm/qfuncs", pkgPath),
-        abciQuery("vm/qrender", `${pkgPath}:${subRender}`),
+        abciQuery(rpcUrl, "vm/qfile", pkgPath),
+        abciQuery(rpcUrl, "vm/qfuncs", pkgPath),
+        abciQuery(rpcUrl, "vm/qrender", `${pkgPath}:${subRender}`),
       ]);
 
       if (fileListRes.error) {
         return NextResponse.json(
-          { error: `Realm not found on onyx-1 (${fileListRes.error})` },
+          { error: `Realm not found on ${label} (${fileListRes.error})` },
           { status: 404 }
         );
       }
@@ -143,7 +153,7 @@ export async function GET(req: NextRequest) {
 
       let primarySource = "";
       if (primaryFileName) {
-        const srcRes = await abciQuery("vm/qfile", `${pkgPath}/${primaryFileName}`);
+        const srcRes = await abciQuery(rpcUrl, "vm/qfile", `${pkgPath}/${primaryFileName}`);
         primarySource = srcRes.data;
       }
 
@@ -181,20 +191,20 @@ export async function GET(req: NextRequest) {
         }
       }
       if (!hashHex) {
-        return NextResponse.json({ error: "Valid 64-hex Onyx-1 TxHash is required." }, { status: 400 });
+        return NextResponse.json({ error: `Valid 64-hex ${label} TxHash is required.` }, { status: 400 });
       }
 
-      const rpcRes = await fetch(`${RPC_URL}/tx?hash=${encodeURIComponent(`0x${hashHex}`)}`, {
+      const rpcRes = await fetch(`${rpcUrl}/tx?hash=${encodeURIComponent(`0x${hashHex}`)}`, {
         cache: "no-store",
         signal: AbortSignal.timeout(12_000),
       });
       if (!rpcRes.ok) {
-        return NextResponse.json({ error: `Onyx-1 /tx lookup failed (HTTP ${rpcRes.status})` }, { status: 404 });
+        return NextResponse.json({ error: `${label} /tx lookup failed (HTTP ${rpcRes.status})` }, { status: 404 });
       }
       const txJson = await rpcRes.json();
       const txResult = txJson?.result;
       if (!txResult || !txResult.tx_result) {
-        return NextResponse.json({ error: "Transaction not found on Onyx-1." }, { status: 404 });
+        return NextResponse.json({ error: `Transaction not found on ${label}.` }, { status: 404 });
       }
 
       const rb = txResult.tx_result.ResponseBase || {};
@@ -260,6 +270,7 @@ export async function POST(req: NextRequest) {
     }
     const parsedReq = await readBoundedJson<{
       action?: unknown;
+      network?: unknown;
       path?: unknown;
       expr?: unknown;
       allowNotFound?: unknown;
@@ -267,7 +278,14 @@ export async function POST(req: NextRequest) {
     if (!parsedReq.ok) {
       return NextResponse.json({ error: parsedReq.error }, { status: parsedReq.status });
     }
-    const { action, path, expr, allowNotFound } = parsedReq.data;
+    const { action, network: reqNetwork, path, expr, allowNotFound } = parsedReq.data;
+    if (!isValidGnoNetworkParam(reqNetwork)) {
+      return NextResponse.json(
+        { error: "Unsupported Gno network (allowed: onyx-1, gnoland-1)." },
+        { status: 400 }
+      );
+    }
+    const { rpcUrl } = resolveAllowedGnoRpc(reqNetwork);
     if (action !== "qeval" || typeof path !== "string" || typeof expr !== "string") {
       return NextResponse.json({ error: "Provide action='qeval', path, and expr strings" }, { status: 400 });
     }
@@ -283,7 +301,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const payload = `${cleanPath}.${cleanExpr}`;
-    const res = await abciQuery("vm/qeval", payload);
+    const res = await abciQuery(rpcUrl, "vm/qeval", payload);
     if (res.error) {
       if (allowNotFound === true) {
         return NextResponse.json({ result: "", missing: true, error: res.error });

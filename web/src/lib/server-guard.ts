@@ -1980,3 +1980,39 @@ export async function verifyOnyxBoostTx(params: {
     hashParam,
   };
 }
+
+export type AllowedGnoNetwork = "onyx-1" | "gnoland-1";
+
+export function isValidGnoNetworkParam(val: unknown): boolean {
+  if (val === undefined || val === null || val === "") return true;
+  if (typeof val !== "string") return false;
+  const norm = val.trim().toLowerCase();
+  return norm === "onyx-1" || norm === "gnoland-1";
+}
+
+/**
+ * Resolves only strictly allowlisted Gno network RPC endpoints to prevent SSRF via /api/gno.
+ */
+export function resolveAllowedGnoRpc(networkInput?: unknown): {
+  network: AllowedGnoNetwork;
+  rpcUrl: string;
+  label: string;
+} {
+  if (typeof networkInput === "string" && networkInput.trim().toLowerCase() === "gnoland-1") {
+    return {
+      network: "gnoland-1",
+      rpcUrl: (process.env.NEXT_PUBLIC_GNO_MAINNET_RPC_URL || "https://rpc.gno.land").replace(
+        /\/$/,
+        ""
+      ),
+      label: "gnoland-1",
+    };
+  }
+  return {
+    network: "onyx-1",
+    rpcUrl: (
+      process.env.NEXT_PUBLIC_GNO_RPC_URL || "https://rpc.onyx.testnets.gno.land"
+    ).replace(/\/$/, ""),
+    label: "Onyx-1",
+  };
+}

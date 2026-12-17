@@ -47,19 +47,18 @@ import {
   type WalletActivityEntry,
 } from "@/lib/wallet-vault";
 import {
-  DEFAULT_REGISTRY_REALM,
+  getGnoNetworkConfig,
+  getGnoscanTxUrl,
+  getGnowebUrl,
   inspectGnoRealm,
   type GnoFuncDef,
+  type GnoNetworkId,
   type GnoParamDef,
   type GnoRealmInspection,
 } from "@/lib/gno-rpc";
 
 function getCallableUserParams(fn: GnoFuncDef): GnoParamDef[] {
   return (fn.Params || []).filter((p) => p.Name !== "cur" && !p.Type.includes("uverse.realm"));
-}
-
-function getGnowebUrl(realmPath: string): string {
-  return `https://onyx.testnets.gno.land/${realmPath.replace(/^gno\.land\//, "")}`;
 }
 
 function parseFactorySymbols(md: string): string[] {
@@ -94,6 +93,7 @@ export interface LaunchedTokenNotice {
 
 interface LeftDrawerProps {
   activeTab: RailTab;
+  activeNetwork?: GnoNetworkId;
   files: WorkspaceFile[];
   customFolders: string[];
   activeFileId: string;
@@ -193,6 +193,7 @@ interface LeftDrawerProps {
 
 export default function LeftDrawer({
   activeTab,
+  activeNetwork = "onyx-1",
   files,
   customFolders,
   activeFileId,
@@ -309,7 +310,7 @@ export default function LeftDrawer({
   const [deployPkgName, setDeployPkgName] = React.useState(defaultSlug);
   const [registryUnlocked, setRegistryUnlocked] = React.useState(false);
 
-  const canonicalRegistry = DEFAULT_REGISTRY_REALM;
+  const canonicalRegistry = getGnoNetworkConfig(activeNetwork).registryRealm;
   const effectiveRegistry = registryRealm.trim() || canonicalRegistry;
   const walletNamespace = `gno.land/r/${walletAddress || "YOUR_GNO_ADDR"}/`;
   const safePkgSlug =
@@ -365,7 +366,7 @@ export default function LeftDrawer({
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      inspectGnoRealm(lockedDeployPath)
+      inspectGnoRealm(lockedDeployPath, activeNetwork)
         .then((res) => {
           if (!cancelled) setDeployPathExists(Boolean(res?.files?.length));
         })
@@ -377,7 +378,7 @@ export default function LeftDrawer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeTab, lockedDeployPath]);
+  }, [activeTab, lockedDeployPath, activeNetwork]);
 
   const callableFuncs: GnoFuncDef[] = (inspection?.funcs || []).filter(
     (f) => f.FuncName && f.FuncName !== "Render" && f.FuncName !== "init"
@@ -618,7 +619,7 @@ export default function LeftDrawer({
                       </div>
                     </div>
                     <a
-                      href={`https://gnoscan.io/transactions/${lastLaunchedToken.txHash}?chainId=onyx-1`}
+                      href={getGnoscanTxUrl(lastLaunchedToken.txHash, activeNetwork)}
                       target="_blank"
                       rel="noreferrer"
                       className="text-[10px] text-cyan-300 hover:underline flex items-center gap-0.5 shrink-0"
@@ -714,10 +715,12 @@ export default function LeftDrawer({
       {activeTab === "explore" && (
         <div className="flex flex-col h-full">
           <div className="h-10 px-3.5 border-b border-slate-800/80 flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-sky-300">Onyx-1 Realm Inspector</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
+              {activeNetwork === "gnoland-1" ? "gnoland-1 Realm Inspector" : "Onyx-1 Realm Inspector"}
+            </span>
             {inspectPath.startsWith("gno.land/") && (
               <a
-                href={getGnowebUrl(inspectPath)}
+                href={getGnowebUrl(inspectPath, activeNetwork)}
                 target="_blank"
                 rel="noreferrer"
                 className="text-[10.5px] text-cyan-400 hover:underline flex items-center gap-1"
@@ -1054,7 +1057,7 @@ export default function LeftDrawer({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[10.5px] text-slate-400">
-                    Registry Realm Path {walletAddress ? "(Linked to Wallet)" : "(Default Onyx-1)"}
+                    Registry Realm Path {walletAddress ? "(Linked to Wallet)" : `(${activeNetwork})`}
                   </label>
                   <div className="flex items-center gap-1.5">
                     {effectiveRegistry !== canonicalRegistry && (
@@ -1114,17 +1117,17 @@ export default function LeftDrawer({
                   </span>
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
-                  {coreRealmDeployed || effectiveRegistry === DEFAULT_REGISTRY_REALM ? (
+                  {coreRealmDeployed || effectiveRegistry === canonicalRegistry ? (
                     <span className="text-emerald-300/90 flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                      Registry Live on onyx-1 · Ready to stamp
+                      Registry Live on {activeNetwork} · Ready to stamp
                     </span>
                   ) : (
                     <>
                       <span className="text-amber-300/90">Not deployed for this wallet yet</span>
                       <button
                         type="button"
-                        onClick={() => onSetRegistryRealm(DEFAULT_REGISTRY_REALM)}
+                        onClick={() => onSetRegistryRealm(canonicalRegistry)}
                         className="text-cyan-400 hover:underline cursor-pointer font-semibold shrink-0"
                       >
                         Use Shared Live
@@ -1385,7 +1388,7 @@ export default function LeftDrawer({
                   {coreRealmDeployed ? "Core RealmForge LIVE" : "Deploy Core RealmForge Registry"}
                 </div>
                 <a
-                  href={getGnowebUrl(registryRealm)}
+                  href={getGnowebUrl(registryRealm, activeNetwork)}
                   target="_blank"
                   rel="noreferrer"
                   className="text-[10px] text-cyan-300 hover:underline flex items-center gap-0.5 shrink-0"
@@ -1404,7 +1407,7 @@ export default function LeftDrawer({
               {coreRealmDeployed ? (
                 <>
                   <p className="text-[11px] text-emerald-200/90 leading-relaxed">
-                    Already deployed & immutable on <strong>onyx-1</strong>! Load its functions below to launch tokens or stamp audits.
+                    Already deployed & immutable on <strong>{activeNetwork}</strong>! Load its functions below to launch tokens or stamp audits.
                   </p>
                   <div className="flex gap-1.5">
                     <button
@@ -1419,7 +1422,7 @@ export default function LeftDrawer({
                       type="button"
                       onClick={() => onDeployCoreRealmForge(`_v${Math.floor(Date.now() / 1000).toString().slice(-3)}`)}
                       disabled={Boolean(busyAction)}
-                      title={`Deploy an updated new package path on Onyx-1 (-${AI_CREDIT_COSTS.deploy} cr)`}
+                      title={`Deploy an updated new package path on ${activeNetwork} (-${AI_CREDIT_COSTS.deploy} cr)`}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
                     >
                       Deploy v2 (-{AI_CREDIT_COSTS.deploy} cr)
@@ -1438,7 +1441,7 @@ export default function LeftDrawer({
                 <>
                   <p className="text-[11px] text-slate-400">
                     Publish <code className="text-cyan-300">realmforge.gno</code> on{" "}
-                    <strong>onyx-1</strong> with 1 click (<code className="text-indigo-300">/vm.m_addpkg</code>).
+                    <strong>{activeNetwork}</strong> with 1 click (<code className="text-indigo-300">/vm.m_addpkg</code>).
                   </p>
                   <button
                     onClick={() => onDeployCoreRealmForge()}
@@ -1500,7 +1503,7 @@ export default function LeftDrawer({
               {deployPathExists ? (
                 <div className="space-y-1.5">
                   <p className="text-[10.5px] text-amber-300/90 leading-snug">
-                    This path already exists on <strong>onyx-1</strong>. Open another file (e.g.{" "}
+                    This path already exists on <strong>{activeNetwork}</strong>. Open another file (e.g.{" "}
                     <code className="text-cyan-300">tavern_poll.gno</code>) or deploy a new version below:
                   </p>
                   <div className="flex gap-1.5">
@@ -1621,6 +1624,7 @@ export default function LeftDrawer({
       {activeTab === "history" && (
         <WalletHistoryPanel
           walletAddress={walletAddress}
+          activeNetwork={activeNetwork}
           portfolio={portfolio}
           portfolioLoading={portfolioLoading}
           activities={activities}

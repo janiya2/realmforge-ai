@@ -28,9 +28,11 @@ import {
   type PlanTierId,
   type WalletActivityEntry,
 } from "@/lib/wallet-vault";
+import { getGnoscanTxUrl, getGnowebUrl, type GnoNetworkId } from "@/lib/gno-rpc";
 
 interface WalletHistoryPanelProps {
   walletAddress: string | null;
+  activeNetwork?: GnoNetworkId;
   portfolio: OnChainPortfolio | null;
   portfolioLoading: boolean;
   activities: WalletActivityEntry[];
@@ -51,10 +53,6 @@ interface WalletHistoryPanelProps {
   onImportVaultFile: (file: File) => void;
   onClearActivities: () => void;
   onOpenUsageModal: () => void;
-}
-
-function getGnowebUrl(realmPath: string): string {
-  return `https://onyx.testnets.gno.land/${realmPath.replace(/^gno\.land\//, "")}`;
 }
 
 function formatTs(ts: number): string {
@@ -80,6 +78,7 @@ const KIND_BADGE: Record<WalletActivityEntry["kind"], string> = {
 
 export default function WalletHistoryPanel({
   walletAddress,
+  activeNetwork = "onyx-1",
   portfolio,
   portfolioLoading,
   activities,
@@ -311,7 +310,8 @@ export default function WalletHistoryPanel({
                             href={getGnowebUrl(
                               tok.sourceRealm.includes("grc20factory")
                                 ? `${tok.sourceRealm}:${tok.symbol}`
-                                : tok.sourceRealm
+                                : tok.sourceRealm,
+                              activeNetwork
                             )}
                             target="_blank"
                             rel="noreferrer"
@@ -364,7 +364,7 @@ export default function WalletHistoryPanel({
                         <div className="flex items-center justify-between text-[10px] text-slate-500">
                           <span>{formatTs(aud.timestamp)}</span>
                           <a
-                            href={`${getGnowebUrl(aud.sourceRealm)}:audit/${aud.targetRealm}`}
+                            href={`${getGnowebUrl(aud.sourceRealm, activeNetwork)}:audit/${aud.targetRealm}`}
                             target="_blank"
                             rel="noreferrer"
                             className="text-cyan-400 hover:underline flex items-center gap-0.5"
@@ -427,7 +427,7 @@ export default function WalletHistoryPanel({
                         )}
                         {act.txHash && (
                           <a
-                            href={`https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=${act.txHash}`}
+                            href={getGnoscanTxUrl(act.txHash, activeNetwork)}
                             target="_blank"
                             rel="noreferrer"
                             className="text-[10px] text-cyan-400 hover:underline flex items-center gap-0.5"

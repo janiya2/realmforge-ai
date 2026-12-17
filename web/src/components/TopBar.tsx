@@ -19,6 +19,7 @@ import {
   Compass,
 } from "lucide-react";
 import { PLAN_TIERS, formatCredits, type PlanTierId } from "@/lib/wallet-vault";
+import type { GnoNetworkId } from "@/lib/gno-rpc";
 
 export type RailTab = "files" | "token" | "explore" | "audit" | "optimize" | "deploy" | "history";
 
@@ -49,6 +50,8 @@ function AdenaLogoSvg({ className = "w-4 h-4" }: { className?: string }) {
 
 interface TopBarProps {
   chainNetwork: string;
+  activeNetwork?: GnoNetworkId;
+  onSwitchNetwork?: (net: GnoNetworkId) => void;
   blockHeight: string;
   walletAddress: string | null;
   walletGnot: string;
@@ -74,6 +77,8 @@ interface TopBarProps {
 
 export default function TopBar({
   chainNetwork,
+  activeNetwork = "onyx-1",
+  onSwitchNetwork,
   blockHeight,
   walletAddress,
   walletGnot,
@@ -132,11 +137,42 @@ export default function TopBar({
           </div>
         </div>
 
-        <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-300">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          <span>{chainNetwork || "onyx-1"}</span>
+        <div className="hidden md:flex items-center gap-1.5 bg-[#0B0F17] p-0.5 rounded-full border border-slate-800 text-[11px] font-medium">
+          {(["onyx-1", "gnoland-1"] as GnoNetworkId[]).map((net) => {
+            const active = activeNetwork === net;
+            return (
+              <button
+                key={net}
+                type="button"
+                onClick={() => onSwitchNetwork?.(net)}
+                title={
+                  net === "gnoland-1"
+                    ? "Switch to Gno.land Mainnet (gnoland-1 · rpc.gno.land)"
+                    : "Switch to Onyx-1 Testnet (onyx-1)"
+                }
+                className={`px-2 py-0.5 rounded-full flex items-center gap-1 transition cursor-pointer ${
+                  active
+                    ? net === "gnoland-1"
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold"
+                      : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 font-bold"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                {active && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                      net === "gnoland-1" ? "bg-emerald-400" : "bg-cyan-400"
+                    }`}
+                  />
+                )}
+                <span>{net === "gnoland-1" ? "gnoland-1" : chainNetwork || "onyx-1"}</span>
+              </button>
+            );
+          })}
           {blockHeight && blockHeight !== "0" && (
-            <span className="text-slate-400 font-mono">#{Number(blockHeight).toLocaleString()}</span>
+            <span className="text-slate-400 font-mono pr-2 pl-0.5">
+              #{Number(blockHeight).toLocaleString()}
+            </span>
           )}
         </div>
       </div>
@@ -239,14 +275,16 @@ export default function TopBar({
 
       {/* Right Side: Faucet + Adena Wallet + AI Assistant reopen */}
       <div data-tour-id="topbar-wallet" className="flex items-center gap-1.5 shrink-0">
-        <a
-          href="https://onyx.testnets.gno.land/faucet"
-          target="_blank"
-          rel="noreferrer"
-          className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700/80 transition"
-        >
-          Free GNOT <ExternalLink className="w-3 h-3" />
-        </a>
+        {activeNetwork === "onyx-1" && (
+          <a
+            href="https://onyx.testnets.gno.land/faucet"
+            target="_blank"
+            rel="noreferrer"
+            className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] font-medium border border-slate-700/80 transition"
+          >
+            Free GNOT <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
 
         <button
           type="button"

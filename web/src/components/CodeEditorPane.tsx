@@ -20,11 +20,13 @@ import {
   ExternalLink,
 } from "lucide-react";
 import type { WorkspaceFile } from "@/lib/templates";
+import { getGnowebUrl, type GnoNetworkId } from "@/lib/gno-rpc";
 
 interface CodeEditorPaneProps {
   files: WorkspaceFile[];
   openTabIds: string[];
   activeFileId: string;
+  activeNetwork?: GnoNetworkId;
   onSelectFile: (id: string) => void;
   onCloseTab: (id: string) => void;
   onUpdateCode: (id: string, nextContent: string) => void;
@@ -35,6 +37,7 @@ export default function CodeEditorPane({
   files,
   openTabIds,
   activeFileId,
+  activeNetwork = "onyx-1",
   onSelectFile,
   onCloseTab,
   onUpdateCode,
@@ -135,7 +138,7 @@ export default function CodeEditorPane({
             </span>
             {activeFile.pkgPath && (
               <a
-                href={`https://onyx.testnets.gno.land/${activeFile.pkgPath.replace(/^gno\.land\//, "")}`}
+                href={getGnowebUrl(activeFile.pkgPath, activeNetwork)}
                 target="_blank"
                 rel="noreferrer"
                 className="text-[10.5px] text-emerald-400 hover:underline flex items-center gap-1"
@@ -233,7 +236,7 @@ export default function CodeEditorPane({
           onClick={() => onQuickAction("deploy")}
           className="px-3.5 py-1 rounded-md bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 hover:brightness-110 text-white text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 shadow-md shadow-indigo-500/20 border border-indigo-400/30 transition"
         >
-          <Rocket className="w-3 h-3" /> Deploy to Onyx-1
+          <Rocket className="w-3 h-3" /> {activeNetwork === "gnoland-1" ? "Deploy to Mainnet" : "Deploy to Onyx-1"}
         </button>
       </div>
     </div>

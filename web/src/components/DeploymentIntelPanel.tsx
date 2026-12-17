@@ -24,6 +24,10 @@ import {
   DEFAULT_REGISTRY_REALM,
   fetchAuditHistoryPage,
   fetchGnoTxBreakdown,
+  getGnoNetworkConfig,
+  getGnoscanTxUrl,
+  getGnowebUrl,
+  type GnoNetworkId,
   type GnoRealmInspection,
   type GnoTxBreakdown,
   type OnChainAuditHistoryResponse,
@@ -44,6 +48,7 @@ interface DeploymentIntelPanelProps {
   onJumpToAuditTab: () => void;
   activeSection?: IntelSection;
   onSelectSection?: (sec: IntelSection) => void;
+  activeNetwork?: GnoNetworkId;
 }
 
 const SAMPLE_DEPLOY_TX =
@@ -97,6 +102,7 @@ export default function DeploymentIntelPanel({
   onJumpToAuditTab,
   activeSection,
   onSelectSection,
+  activeNetwork = "onyx-1",
 }: DeploymentIntelPanelProps) {
   const [internalSection, setInternalSection] = React.useState<IntelSection>("verify");
   const section = activeSection ?? internalSection;
@@ -165,18 +171,18 @@ export default function DeploymentIntelPanel({
     setTxLoading(true);
     setTxError(null);
     try {
-      const res = await fetchGnoTxBreakdown(targetHash);
+      const res = await fetchGnoTxBreakdown(targetHash, activeNetwork);
       setTxBreakdown(res);
     } catch (err) {
-      setTxError(err instanceof Error ? err.message : "Failed to inspect Onyx-1 transaction");
+      setTxError(err instanceof Error ? err.message : "Failed to inspect Gno transaction");
     } finally {
       setTxLoading(false);
     }
-  }, [txInput]);
+  }, [txInput, activeNetwork]);
 
   // 3. Visual Audit Revision Timeline (GetAuditHistoryPage)
   const [auditTarget, setAuditTarget] = React.useState(
-    inspectPath || registryRealm || DEFAULT_REGISTRY_REALM
+    inspectPath || registryRealm || getGnoNetworkConfig(activeNetwork).registryRealm
   );
   const [timelineLoading, setTimelineLoading] = React.useState(false);
   const [timelineError, setTimelineError] = React.useState<string | null>(null);
@@ -184,12 +190,13 @@ export default function DeploymentIntelPanel({
 
   const handleLoadTimeline = React.useCallback(
     async (targetOverride?: string) => {
-      const tgt = (targetOverride ?? auditTarget).trim() || DEFAULT_REGISTRY_REALM;
-      const reg = (registryRealm || DEFAULT_REGISTRY_REALM).trim();
+      const defaultReg = getGnoNetworkConfig(activeNetwork).registryRealm;
+      const tgt = (targetOverride ?? auditTarget).trim() || defaultReg;
+      const reg = (registryRealm || defaultReg).trim();
       setTimelineLoading(true);
       setTimelineError(null);
       try {
-        const res = await fetchAuditHistoryPage(reg, tgt, 0, 20);
+        const res = await fetchAuditHistoryPage(reg, tgt, 0, 20, activeNetwork);
         setAuditHistory(res);
       } catch (err) {
         setTimelineError(err instanceof Error ? err.message : "Failed to query GetAuditHistoryPage()");
@@ -197,7 +204,7 @@ export default function DeploymentIntelPanel({
         setTimelineLoading(false);
       }
     },
-    [auditTarget, registryRealm]
+    [auditTarget, registryRealm, activeNetwork]
   );
 
   // Ordered ascending revisions for progression chart (Rev 1 -> Rev N)
@@ -388,7 +395,7 @@ export default function DeploymentIntelPanel({
               </div>
               {inspection?.realmPath && (
                 <a
-                  href={`https://onyx.testnets.gno.land/${inspection.realmPath.replace(/^gno\.land\//, "")}`}
+                  href={getGnowebUrl(inspection.realmPath, activeNetwork)}
                   target="_blank"
                   rel="noreferrer"
                   className="text-[10.5px] text-cyan-400 hover:underline flex items-center gap-1"
@@ -505,9 +512,7 @@ export default function DeploymentIntelPanel({
                   )}
                 </div>
                 <a
-                  href={`https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=${encodeURIComponent(
-                    txBreakdown.txHash
-                  )}`}
+                  href={getGnoscanTxUrl(txBreakdown.txHash, activeNetwork)}
                   target="_blank"
                   rel="noreferrer"
                   className="text-[10.5px] text-cyan-400 hover:underline flex items-center gap-1"

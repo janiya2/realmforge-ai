@@ -14,7 +14,12 @@ import {
 } from "lucide-react";
 import MarkdownRenderer from "./MarkdownRenderer";
 import DeploymentIntelPanel, { type IntelSection } from "./DeploymentIntelPanel";
-import type { GnoRealmInspection } from "@/lib/gno-rpc";
+import {
+  getGnoscanTxUrl,
+  getGnowebUrl,
+  type GnoNetworkId,
+  type GnoRealmInspection,
+} from "@/lib/gno-rpc";
 import type { WalletActivityEntry } from "@/lib/wallet-vault";
 
 export type BottomSubTab = "logs" | "render" | "intel";
@@ -49,6 +54,7 @@ interface BottomTerminalProps {
   onJumpToAuditTab: () => void;
   intelSection?: IntelSection;
   onSelectIntelSection?: (section: IntelSection) => void;
+  activeNetwork?: GnoNetworkId;
 }
 
 const LEVEL_STYLES: Record<TerminalEntry["level"], { badge: string; label: string; text: string }> = {
@@ -101,6 +107,7 @@ export default function BottomTerminal({
   onJumpToAuditTab,
   intelSection,
   onSelectIntelSection,
+  activeNetwork = "onyx-1",
 }: BottomTerminalProps) {
   const [internalSubTab, setInternalSubTab] = React.useState<BottomSubTab>("logs");
   const subTab = activeSubTab ?? internalSubTab;
@@ -115,7 +122,7 @@ export default function BottomTerminal({
   }, [logs, subTab]);
 
   const gnowebUrl = renderedTitle?.startsWith("gno.land/")
-    ? `https://onyx.testnets.gno.land/${renderedTitle.replace(/^gno\.land\//, "")}`
+    ? getGnowebUrl(renderedTitle, activeNetwork)
     : null;
 
   return (
@@ -216,7 +223,7 @@ export default function BottomTerminal({
           {subTab === "logs" ? (
             logs.length === 0 ? (
               <div className="text-slate-500">
-                RealmForge Onyx-1 runtime ready. Connect Adena Wallet or click Check .gno to inspect logs.
+                RealmForge {activeNetwork === "gnoland-1" ? "gnoland-1 Mainnet" : "Onyx-1"} runtime ready. Connect Adena Wallet or click Check .gno to inspect logs.
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -234,7 +241,7 @@ export default function BottomTerminal({
                         {entry.message}
                         {entry.txHash && (
                           <a
-                            href={`https://gnoscan.io/transactions/details?chainId=onyx-1&txhash=${encodeURIComponent(entry.txHash)}`}
+                            href={getGnoscanTxUrl(entry.txHash, activeNetwork)}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 ml-2 text-cyan-400 hover:underline"
@@ -260,6 +267,7 @@ export default function BottomTerminal({
               onJumpToAuditTab={onJumpToAuditTab}
               activeSection={intelSection}
               onSelectSection={onSelectIntelSection}
+              activeNetwork={activeNetwork}
             />
           ) : (
             <div className="space-y-2.5">
@@ -274,7 +282,7 @@ export default function BottomTerminal({
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline font-sans"
                   >
-                    Open in Onyx Gnoweb <ExternalLink className="w-3 h-3" />
+                    Open in {activeNetwork === "gnoland-1" ? "Gno.land" : "Onyx"} Gnoweb <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
               </div>

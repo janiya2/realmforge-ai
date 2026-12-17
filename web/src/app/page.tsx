@@ -22,13 +22,17 @@ import {
 } from "@/lib/templates";
 import {
   DEFAULT_FACTORY_REALM,
+  DEFAULT_GNO_CHAIN_ID,
   DEFAULT_REGISTRY_REALM,
+  GNO_NETWORKS,
   evaluateGnoExpression,
   fetchGnoBalance,
   fetchGnoChainStatus,
   fetchGnoFileContent,
   fetchGnoRender,
   inspectGnoRealm,
+  setActiveClientNetwork,
+  type GnoNetworkId,
   type GnoRealmInspection,
 } from "@/lib/gno-rpc";
 import {
@@ -40,6 +44,7 @@ import {
   parseUgnotFromCoins,
   sendUgnotTransfer,
   signWalletChallengeDetailed,
+  switchAdenaNetwork,
   tryGetSilentAdenaAccount,
 } from "@/lib/adena";
 import {
@@ -91,7 +96,9 @@ export default function RealmForgeIdePage() {
   const [showRight, setShowRight] = React.useState(true);
 
   // Chain status & Adena wallet state
-  const [chainNetwork, setChainNetwork] = React.useState("onyx-1");
+  const [activeNetwork, setActiveNetwork] = React.useState<GnoNetworkId>(DEFAULT_GNO_CHAIN_ID);
+  const activeNetworkRef = React.useRef<GnoNetworkId>(DEFAULT_GNO_CHAIN_ID);
+  const [chainNetwork, setChainNetwork] = React.useState<string>(DEFAULT_GNO_CHAIN_ID);
   const [blockHeight, setBlockHeight] = React.useState("0");
   const [walletAddress, setWalletAddress] = React.useState<string | null>(null);
   const [walletGnot, setWalletGnot] = React.useState("0.00");
@@ -216,12 +223,17 @@ export default function RealmForgeIdePage() {
   );
 
   const refreshPortfolio = React.useCallback(
-    async (addrOverride?: string, extraRealms: string[] = []) => {
+    async (addrOverride?: string, extraRealms: string[] = [], netOverride?: GnoNetworkId) => {
       const targetAddr = addrOverride || walletAddress;
       if (!targetAddr) return;
+      const targetNet = netOverride ?? activeNetworkRef.current;
       setPortfolioLoading(true);
       try {
-        const res = await syncOnChainPortfolio(targetAddr, [registryRealm, ...extraRealms]);
+        const res = await syncOnChainPortfolio(
+          targetAddr,
+          [registryRealm, ...extraRealms],
+          targetNet
+        );
         setPortfolio(res);
       } catch {
         // non-blocking telemetry sync
@@ -952,19 +964,20 @@ export default function RealmForgeIdePage() {
 
   // Wallet handlers
   const handleRefreshWallet = React.useCallback(
-    async (addrOverride?: string) => {
+    async (addrOverride?: string, netOverride?: GnoNetworkId) => {
       const addr = addrOverride || walletAddress;
       if (!addr) return;
+      const targetNet = netOverride ?? activeNetworkRef.current;
       setWalletLoading(true);
       try {
-        const bal = await fetchGnoBalance(addr);
+        const bal = await fetchGnoBalance(addr, targetNet);
         setWalletGnot(bal.gnotFormatted);
         try {
           localStorage.setItem("realmforge_last_wallet_gnot", bal.gnotFormatted);
         } catch {
           // ignore storage errors
         }
-        appendLog("info", `Synced Onyx balance for ${addr}: ${bal.gnotFormatted} GNOT.`);
+        appendLog("info", `Synced ${targetNet} balance for ${addr}: ${bal.gnotFormatted} GNOT.`);
       } catch (err: unknown) {
         appendLog("warn", `Balance refresh warning: ${getErrorMessage(err)}`);
       } finally {
@@ -972,6 +985,73 @@ export default function RealmForgeIdePage() {
       }
     },
     [walletAddress, appendLog]
+  );
+
+  const handleSwitchNetwork = React.useCallback(
+    async (nextNet: GnoNetworkId) => {
+      if (nextNet === activeNetworkRef.current) return;
+      activeNetworkRef.current = nextNet;
+      setActiveClientNetwork(nextNet);
+      setActiveNetwork(nextNet);
+      const netCfg = GNO_NETWORKS[nextNet];
+      setChainNetwork(nextNet);
+      setBlockHeight("0");
+      setRegistryRealm(netCfg.registryRealm);
+      setCoreRealmDeployed(false);
+      setInspection(null);
+      setRegistryRenderText("");
+      appendLog("info", `Switching IDE & Adena RPC to ${netCfg.label} (${nextNet})...`);
+
+      if (isAdenaInstalled()) {
+        void switchAdenaNetwork(nextNet);
+      }
+
+      fetchGnoChainStatus(nextNet)
+        .then((s) => {
+          setChainNetwork(s.network || nextNet);
+          setBlockHeight(s.latestBlockHeight);
+          appendLog(
+            "success",
+            `Connected to ${s.network || nextNet} (${netCfg.label}) @ Block #${Number(
+              s.latestBlockHeight
+            ).toLocaleString()}.`
+          );
+        })
+        .catch((err) => appendLog("warn", `${nextNet} RPC status skipped: ${getErrorMessage(err)}`));
+
+      fetchGnoRender(DEFAULT_FACTORY_REALM, nextNet)
+        .then((md) => {
+          setFactoryRenderText(md);
+          setRenderedMarkdown(md);
+          setRenderedTitle(DEFAULT_FACTORY_REALM);
+        })
+        .catch(() => {});
+
+      const addrReg = walletAddress ? `gno.land/r/${walletAddress}/realmforge` : netCfg.registryRealm;
+      inspectGnoRealm(netCfg.registryRealm, nextNet)
+        .then((insp) => {
+          if (insp.files?.length) {
+            setCoreRealmDeployed(true);
+            setInspection(insp);
+            setInspectPath(netCfg.registryRealm);
+            void fetchGnoRender(netCfg.registryRealm, nextNet)
+              .then(setRegistryRenderText)
+              .catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (addrReg !== netCfg.registryRealm) {
+            setRegistryRealm(addrReg);
+          }
+          setCoreRealmDeployed(false);
+        });
+
+      if (walletAddress) {
+        void handleRefreshWallet(walletAddress, nextNet);
+        void refreshPortfolio(walletAddress, [netCfg.registryRealm], nextNet);
+      }
+    },
+    [appendLog, walletAddress, handleRefreshWallet, refreshPortfolio]
   );
 
   const activateWalletSession = React.useCallback(
@@ -982,11 +1062,14 @@ export default function RealmForgeIdePage() {
         // ignore storage errors
       }
 
+      const defaultNetReg = GNO_NETWORKS[activeNetworkRef.current].registryRealm;
       const existingVault = loadWalletVault(addr);
-      const personalCore = `gno.land/r/${addr}/realmforge`;
       if (existingVault) {
         loadedWalletRef.current = addr;
-        const vaultReg = existingVault.registryRealm?.trim() || DEFAULT_REGISTRY_REALM;
+        const vaultReg =
+          activeNetworkRef.current === "gnoland-1"
+            ? defaultNetReg
+            : existingVault.registryRealm?.trim() || defaultNetReg;
         applyVaultState({
           ...existingVault,
           registryRealm: vaultReg,
@@ -1002,7 +1085,10 @@ export default function RealmForgeIdePage() {
         }).catch(() => null);
       } else {
         const snap = draftSnapshotRef.current;
-        const targetReg = snap.registryRealm?.trim() || DEFAULT_REGISTRY_REALM;
+        const targetReg =
+          activeNetworkRef.current === "gnoland-1"
+            ? defaultNetReg
+            : snap.registryRealm?.trim() || defaultNetReg;
         const initialVault: WalletVaultData = {
           version: 1,
           walletAddress: addr,
@@ -1036,8 +1122,13 @@ export default function RealmForgeIdePage() {
       }
       await handleRefreshWallet(addr);
 
-      const candidateReg = existingVault?.registryRealm?.trim() || personalCore;
-      inspectGnoRealm(candidateReg)
+      const personalCore = `gno.land/r/${addr}/realmforge`;
+      const netDefault = GNO_NETWORKS[activeNetworkRef.current].registryRealm;
+      const candidateReg =
+        activeNetworkRef.current === "gnoland-1"
+          ? personalCore
+          : existingVault?.registryRealm?.trim() || personalCore;
+      inspectGnoRealm(candidateReg, activeNetworkRef.current)
         .then((insp) => {
           if (insp.files?.length > 0) {
             setCoreRealmDeployed(true);
@@ -1050,9 +1141,9 @@ export default function RealmForgeIdePage() {
           throw new Error("Empty candidate registry");
         })
         .catch(() => {
-          setRegistryRealm(DEFAULT_REGISTRY_REALM);
-          setInspectPath(DEFAULT_REGISTRY_REALM);
-          inspectGnoRealm(DEFAULT_REGISTRY_REALM)
+          setRegistryRealm(netDefault);
+          setInspectPath(netDefault);
+          inspectGnoRealm(netDefault, activeNetworkRef.current)
             .then((sharedInsp) => {
               if (sharedInsp.files?.length > 0) {
                 setCoreRealmDeployed(true);
@@ -1060,7 +1151,7 @@ export default function RealmForgeIdePage() {
               }
             })
             .catch(() => setCoreRealmDeployed(false));
-          void refreshPortfolio(addr, [DEFAULT_REGISTRY_REALM]);
+          void refreshPortfolio(addr, [netDefault]);
         });
     },
     [appendLog, applyVaultState, handleRefreshWallet, refreshPortfolio]
@@ -1164,7 +1255,7 @@ export default function RealmForgeIdePage() {
               address: params.address,
               nonce: ch.nonce,
               encodedTransaction: proof.encodedTransaction,
-              chainId: chainNetwork || "onyx-1",
+              chainId: chainNetwork || activeNetworkRef.current,
               accountNumber: String(params.accountNumber ?? "0"),
               sequence: String(params.sequence ?? "0"),
             };
@@ -1203,7 +1294,7 @@ export default function RealmForgeIdePage() {
     }
     setWalletLoading(true);
     try {
-      const acc = await connectAdenaWallet();
+      const acc = await connectAdenaWallet(activeNetworkRef.current);
       const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
       appendLog("success", `Adena connected: ${acc.address} (${localBal} GNOT)`);
       await activateWalletSession(acc.address, localBal);
@@ -1243,7 +1334,7 @@ export default function RealmForgeIdePage() {
     setActivities([]);
     setChatSessions([]);
     setActiveChatId(null);
-    setRegistryRealm(DEFAULT_REGISTRY_REALM);
+    setRegistryRealm(GNO_NETWORKS[activeNetworkRef.current].registryRealm);
     setPlanTier("free");
     setAiCredits(DEFAULT_FREE_CREDITS);
     setCreditBudget(DEFAULT_FREE_CREDITS);
@@ -1293,7 +1384,7 @@ export default function RealmForgeIdePage() {
     }
     setInspectPath(target);
     setInspectLoading(true);
-    appendLog("info", `Querying Onyx-1 ABCI (vm/qfile, vm/qfuncs, vm/qrender) for ${target}...`);
+    appendLog("info", `Querying ${activeNetwork} ABCI (vm/qfile, vm/qfuncs, vm/qrender) for ${target}...`);
     try {
       const data = await inspectGnoRealm(target);
       setInspection(data);
@@ -1331,7 +1422,7 @@ export default function RealmForgeIdePage() {
         setFiles((prev) => [newFile, ...prev]);
         handleSelectFile(id);
       }
-      appendLog("success", `Imported ${fileName} straight from ${realmPath} on Onyx-1.`);
+      appendLog("success", `Imported ${fileName} straight from ${realmPath} on ${activeNetwork}.`);
     } catch (err: unknown) {
       appendLog("error", `Import failed: ${getErrorMessage(err)}`);
     }
@@ -1537,7 +1628,7 @@ export default function RealmForgeIdePage() {
       }
     }
     try {
-      const acc = await connectAdenaWallet();
+      const acc = await connectAdenaWallet(activeNetworkRef.current);
       const localBal = formatGnot(parseUgnotFromCoins(acc.coins));
       await activateWalletSession(acc.address, localBal);
       return acc.address;
@@ -1567,6 +1658,12 @@ export default function RealmForgeIdePage() {
       return;
     }
     setPlanModalError(null);
+    if (activeNetworkRef.current === "gnoland-1") {
+      setPlanModalError(
+        "Paid GNOT credit passes run strictly on Onyx-1 Testnet. Switch top network to onyx-1 (or click Claim Free Hackathon Pass below) so your Mainnet GNOT is not spent."
+      );
+      return;
+    }
     setPlanModalStep("Step 1/3: Connecting & unlocking Adena Wallet...");
     setUpgradingPlan(true);
     try {
@@ -1770,7 +1867,8 @@ export default function RealmForgeIdePage() {
     const badge = deriveSelfAttestedBadge(score);
     const summary = String(aiAuditResult?.summary || report.summary).slice(0, 220);
     const targetPath = activeFile.pkgPath || `gno.land/r/${addr}/${activeFile.name.replace(/\.gno$/, "")}`;
-    const targetRegistry = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
+    const networkDefaultReg = GNO_NETWORKS[activeNetwork].registryRealm;
+    const targetRegistry = registryRealm.trim() || networkDefaultReg;
     const reportHash =
       aiAuditResult?.reportHash && isValidSha256Digest(aiAuditResult.reportHash)
         ? aiAuditResult.reportHash
@@ -1782,20 +1880,20 @@ export default function RealmForgeIdePage() {
       let resolvedRegistry = targetRegistry;
       let regInspect: GnoRealmInspection | null = null;
       try {
-        regInspect = await inspectGnoRealm(resolvedRegistry);
+        regInspect = await inspectGnoRealm(resolvedRegistry, activeNetwork);
       } catch {
         regInspect = null;
       }
 
-      if (!regInspect?.funcs?.length && resolvedRegistry !== DEFAULT_REGISTRY_REALM) {
+      if (!regInspect?.funcs?.length && resolvedRegistry !== networkDefaultReg) {
         appendLog(
           "warn",
-          `Registry ${resolvedRegistry} is not deployed on onyx-1 yet — routing audit stamp to shared live registry ${DEFAULT_REGISTRY_REALM}.`
+          `Registry ${resolvedRegistry} is not deployed on ${activeNetwork} yet — routing audit stamp to ${networkDefaultReg}.`
         );
-        resolvedRegistry = DEFAULT_REGISTRY_REALM;
-        setRegistryRealm(DEFAULT_REGISTRY_REALM);
+        resolvedRegistry = networkDefaultReg;
+        setRegistryRealm(networkDefaultReg);
         try {
-          regInspect = await inspectGnoRealm(resolvedRegistry);
+          regInspect = await inspectGnoRealm(resolvedRegistry, activeNetwork);
         } catch {
           regInspect = null;
         }
@@ -1804,7 +1902,7 @@ export default function RealmForgeIdePage() {
       if (!regInspect?.funcs?.length) {
         appendLog(
           "error",
-          `Audit registry realm ${resolvedRegistry} was not found on onyx-1. Deploy a RealmForge core contract or switch to the shared live registry.`
+          `Audit registry realm ${resolvedRegistry} was not found on ${activeNetwork}. Deploy a RealmForge core contract on ${activeNetwork} first.`
         );
         return;
       }
@@ -1875,14 +1973,15 @@ export default function RealmForgeIdePage() {
       const addr = await requireWalletOrConnect();
       if (!addr) return;
 
-      let targetReg = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
+      const networkDefaultReg = GNO_NETWORKS[activeNetwork].registryRealm;
+      let targetReg = registryRealm.trim() || networkDefaultReg;
       try {
-        const regCheck = await inspectGnoRealm(targetReg);
+        const regCheck = await inspectGnoRealm(targetReg, activeNetwork);
         if (!regCheck?.funcs?.some((f) => f.FuncName === "LaunchToken")) {
-          targetReg = DEFAULT_REGISTRY_REALM;
+          targetReg = networkDefaultReg;
         }
       } catch {
-        targetReg = DEFAULT_REGISTRY_REALM;
+        targetReg = networkDefaultReg;
       }
 
       try {
@@ -2193,14 +2292,15 @@ export default function RealmForgeIdePage() {
     setBusyAction("claim-faucet");
 
     if (target === "realmforge") {
-      let targetReg = registryRealm.trim() || DEFAULT_REGISTRY_REALM;
+      const networkDefaultReg = GNO_NETWORKS[activeNetwork].registryRealm;
+      let targetReg = registryRealm.trim() || networkDefaultReg;
       try {
-        const regCheck = await inspectGnoRealm(targetReg);
+        const regCheck = await inspectGnoRealm(targetReg, activeNetwork);
         if (!regCheck?.funcs?.some((f) => f.FuncName === "FaucetClaim")) {
-          targetReg = DEFAULT_REGISTRY_REALM;
+          targetReg = networkDefaultReg;
         }
       } catch {
-        targetReg = DEFAULT_REGISTRY_REALM;
+        targetReg = networkDefaultReg;
       }
 
       appendLog("info", `Claiming $${cleanSym} from ${targetReg}.FaucetClaim via Adena...`);
@@ -2293,7 +2393,7 @@ export default function RealmForgeIdePage() {
         setInspectPath(cleanPath);
         appendLog(
           "warn",
-          `${cleanPath} already exists on onyx-1! Loaded its ${existing.funcs.length} live functions into Runner instead — choose another file or rename path to deploy a new package.`
+          `${cleanPath} already exists on ${activeNetwork}! Loaded its ${existing.funcs.length} live functions into Runner instead — choose another file or rename path to deploy a new package.`
         );
         return;
       }
@@ -2371,7 +2471,7 @@ export default function RealmForgeIdePage() {
           { name: "realmforge.gno", body: prepared.body },
           { name: "gnomod.toml", body: `module = "${pkgPath}"\ngno = "0.9"\n` },
         ],
-        memo: "Deploy RealmForge Core Registry on Onyx-1",
+        memo: `Deploy RealmForge Core Registry on ${activeNetwork}`,
       });
       recordCreditEvent(
         "deploy",
@@ -2405,7 +2505,7 @@ export default function RealmForgeIdePage() {
       const msg = getErrorMessage(err);
       if (msg.includes("PkgExistError") || msg.includes("already exists")) {
         setCoreRealmDeployed(true);
-        appendLog("warn", `${pkgPath} is ALREADY deployed on onyx-1! Switched card to Live Mode — click Load Live Functions.`);
+        appendLog("warn", `${pkgPath} is ALREADY deployed on ${activeNetwork}! Switched card to Live Mode — click Load Live Functions.`);
       } else {
         appendLog("error", `Core Registry deploy failed: ${msg}`);
       }
@@ -2711,6 +2811,8 @@ export default function RealmForgeIdePage() {
       />
       <TopBar
         chainNetwork={chainNetwork}
+        activeNetwork={activeNetwork}
+        onSwitchNetwork={handleSwitchNetwork}
         blockHeight={blockHeight}
         walletAddress={walletAddress}
         walletGnot={walletGnot}
@@ -2766,6 +2868,7 @@ export default function RealmForgeIdePage() {
               widthPx={leftWidth}
               isResizing={resizingPanel === "left"}
               activeTab={activeTab}
+              activeNetwork={activeNetwork}
               files={files}
               customFolders={customFolders}
               activeFileId={activeFile?.id || ""}
@@ -2884,6 +2987,7 @@ export default function RealmForgeIdePage() {
             files={files}
             openTabIds={openTabIds}
             activeFileId={activeFile?.id || ""}
+            activeNetwork={activeNetwork}
             onSelectFile={handleSelectFile}
             onCloseTab={handleCloseTab}
             onUpdateCode={handleUpdateCode}
@@ -2940,6 +3044,7 @@ export default function RealmForgeIdePage() {
             }}
             intelSection={intelSection}
             onSelectIntelSection={setIntelSection}
+            activeNetwork={activeNetwork}
           />
         </main>
 

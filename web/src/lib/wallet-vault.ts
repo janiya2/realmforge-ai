@@ -1,7 +1,10 @@
 import {
   DEFAULT_FACTORY_REALM,
+  DEFAULT_MAINNET_REGISTRY_REALM,
   DEFAULT_REGISTRY_REALM,
   evaluateGnoExpression,
+  getActiveClientNetwork,
+  type GnoNetworkId,
 } from "./gno-rpc";
 import type { WorkspaceFile } from "./templates";
 import type { ChatMessage } from "@/components/AiAssistantPanel";
@@ -423,15 +426,21 @@ interface RawRegistryPayload {
 
 export async function syncOnChainPortfolio(
   walletAddress: string,
-  extraRealmPaths: string[] = []
+  extraRealmPaths: string[] = [],
+  network?: GnoNetworkId
 ): Promise<OnChainPortfolio> {
+  const net = network ?? getActiveClientNetwork();
   const cleanAddr = walletAddress.trim();
   const candidates = Array.from(
     new Set(
       [
-        DEFAULT_REGISTRY_REALM,
-        "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803",
-        "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge",
+        net === "gnoland-1" ? DEFAULT_MAINNET_REGISTRY_REALM : DEFAULT_REGISTRY_REALM,
+        ...(net === "onyx-1"
+          ? [
+              "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/realmforge_v803",
+              "gno.land/r/g18x79f550x9vsdglt4ujmkczunnknl0f8hwgadp/gnoforge",
+            ]
+          : []),
         `gno.land/r/${cleanAddr}/realmforge`,
         `gno.land/r/${cleanAddr}/realmforge_v2`,
         `gno.land/r/${cleanAddr}/realmforge_v3`,
@@ -452,6 +461,7 @@ export async function syncOnChainPortfolio(
     candidates.map(async (realmPath) => {
       const raw = await evaluateGnoExpression(realmPath, "GetRegistryJSON()", {
         allowNotFound: true,
+        network: net,
       });
       return { realmPath, raw };
     })
@@ -493,7 +503,8 @@ export async function syncOnChainPortfolio(
         launchedByOrForUser.map(async (t) => {
           const balRaw = await evaluateGnoExpression(
             res.value.realmPath,
-            `TokenBalanceOf("${t.symbol}", "${cleanAddr}")`
+            `TokenBalanceOf("${t.symbol}", "${cleanAddr}")`,
+            { network: net }
           );
           return parseQevalIntString(balRaw);
         })
@@ -522,7 +533,10 @@ export async function syncOnChainPortfolio(
 
   // 2. Query official grc20factory tokens and keep tokens held by this wallet (> 0 balance)
   try {
-    const listRaw = await evaluateGnoExpression(DEFAULT_FACTORY_REALM, "ListTokens(1, 50)");
+    const listRaw = await evaluateGnoExpression(DEFAULT_FACTORY_REALM, "ListTokens(1, 50)", {
+      allowNotFound: true,
+      network: net,
+    });
     const entryRegex =
       /struct\{\("[^"]+"\s+string\),\("([^"]+)"\s+string\),\("([^"]+)"\s+string\),\((\d+)\s+int\)/g;
     const factoryMeta: Array<{ name: string; symbol: string; decimals: number }> = [];
@@ -538,8 +552,14 @@ export async function syncOnChainPortfolio(
     const factoryChecks = await Promise.allSettled(
       factoryMeta.map(async (tok) => {
         const [balRaw, supRaw] = await Promise.all([
-          evaluateGnoExpression(DEFAULT_FACTORY_REALM, `BalanceOf("${tok.symbol}", "${cleanAddr}")`),
-          evaluateGnoExpression(DEFAULT_FACTORY_REALM, `TotalSupply("${tok.symbol}")`),
+          evaluateGnoExpression(
+            DEFAULT_FACTORY_REALM,
+            `BalanceOf("${tok.symbol}", "${cleanAddr}")`,
+            { network: net }
+          ),
+          evaluateGnoExpression(DEFAULT_FACTORY_REALM, `TotalSupply("${tok.symbol}")`, {
+            network: net,
+          }),
         ]);
         return {
           ...tok,

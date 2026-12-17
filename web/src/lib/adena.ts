@@ -116,7 +116,25 @@ function isAdenaUserRejection(msg?: string): boolean {
   );
 }
 
-export async function connectAdenaWallet(): Promise<AdenaAccountData> {
+export async function switchAdenaNetwork(targetNetwork: "onyx-1" | "gnoland-1"): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const adena = (window as WindowWithAdena).adena;
+  if (!adena || typeof adena.SwitchNetwork !== "function") return false;
+  try {
+    const res = await withAdenaTimeout(
+      Promise.resolve(adena.SwitchNetwork(targetNetwork)),
+      10_000,
+      "SwitchNetwork timed out"
+    );
+    return res?.status === "success";
+  } catch {
+    return false;
+  }
+}
+
+export async function connectAdenaWallet(
+  targetNetwork: "onyx-1" | "gnoland-1" = "onyx-1"
+): Promise<AdenaAccountData> {
   const adena = getAdena();
   const establishRes = await withAdenaTimeout(
     adena.AddEstablish("RealmForge AI — Remix IDE & Token Studio for Gno.land"),
@@ -131,14 +149,8 @@ export async function connectAdenaWallet(): Promise<AdenaAccountData> {
     throw new Error(establishRes.message || "Adena connection was rejected.");
   }
 
-  // Best-effort switch to onyx-1 testnet if supported by extension
-  try {
-    if (typeof adena.SwitchNetwork === "function") {
-      await withAdenaTimeout(Promise.resolve(adena.SwitchNetwork("onyx-1")), 10_000, "SwitchNetwork timed out");
-    }
-  } catch {
-    // Ignore if already on onyx-1 or user manually manages network
-  }
+  // Best-effort switch to active IDE network if supported by extension
+  await switchAdenaNetwork(targetNetwork);
 
   const res: AdenaResponse<AdenaAccountData> = await withAdenaTimeout(
     adena.GetAccount(),
@@ -263,12 +275,16 @@ export async function deployGnoPackage(params: {
   pkgPath: string;
   files: PackageFileEntry[];
   depositUgnot?: number;
+  gasFeeUgnot?: number;
   memo?: string;
 }): Promise<{ txHash: string; pkgPath: string; raw: AdenaResponse<AdenaTxResult> }> {
   const deposit =
     params.depositUgnot && params.depositUgnot > 0
       ? `${Math.floor(params.depositUgnot)}ugnot`
       : "5000000ugnot";
+
+  const gasFee =
+    params.gasFeeUgnot && params.gasFeeUgnot > 0 ? Math.floor(params.gasFeeUgnot) : 500000;
 
   // GnoVM MemPackage.ValidateBasic requires files sorted strictly by ASCII filename
   const sortedFiles = [...params.files].sort((a, b) =>
@@ -291,7 +307,7 @@ export async function deployGnoPackage(params: {
           },
         },
       ],
-      gasFee: 2000000,
+      gasFee,
       gasWanted: 25000000,
       memo: params.memo || "Deployed with RealmForge AI",
     },
